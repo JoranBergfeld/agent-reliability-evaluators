@@ -80,6 +80,11 @@ class NotAnswered(Exception):
         self.never_sent = never_sent
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 def send(
     method: str,
     url: str,
@@ -91,14 +96,14 @@ def send(
 ) -> Answer:
     """Send one request, once, and return its answer whatever its status.
 
-    Raises NotAnswered when no answer came back. Neither the answer nor the error holds the
-    token, and the error is chained to nothing.
+    Redirects are returned as answers, not followed. Raises NotAnswered when no answer came
+    back. Neither the answer nor the error holds the token, and the error is chained to nothing.
     """
     request = urllib.request.Request(url, data=content, method=method, headers=dict(headers or {}))
     request.add_header("Authorization", bearer.authorization())
     answer = unanswered = None
     try:
-        with urllib.request.urlopen(request, timeout=timeout_seconds) as answered:
+        with urllib.request.build_opener(_NoRedirect()).open(request, timeout=timeout_seconds) as answered:
             answer = _answer(answered.status, answered, bearer)
     except urllib.error.HTTPError as error:
         answer = _answer(error.code, error, bearer)

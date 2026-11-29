@@ -8,7 +8,10 @@ interface the sweep and the customer call them through where the failure is rais
 No Azure access: the projects are fakes on this machine, or an address where nothing listens.
 """
 
+import contextlib
 import socket
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
@@ -174,3 +177,74 @@ def test_a_request_that_the_project_refuses_does_not_show_the_token_and_is_sent_
 def test_a_token_is_not_sent_over_plain_http_to_another_machine(reached_with):
     with pytest.raises(ValueError, match="https endpoint"):
         reached_with("http://project.example/api/projects/synthetic")
+
+
+@contextlib.contextmanager
+def redirecting_project(status):
+    received = []
+    redirected = []
+
+    class Destination(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            redirected.append(self.headers.get("Authorization"))
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        do_POST = do_GET
+
+    destination = ThreadingHTTPServer(("127.0.0.1", 0), Destination)
+
+    class Project(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def reply(self):
+            received.append(self.headers.get("Authorization"))
+            self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            self.send_response(status)
+            self.send_header("Location", f"http://127.0.0.1:{destination.server_port}/{TOKEN}")
+            self.end_headers()
+            self.wfile.write(f"redirecting {TOKEN}".encode())
+
+        do_GET = do_POST = reply
+
+    project = ThreadingHTTPServer(("127.0.0.1", 0), Project)
+    servers = (project, destination)
+    threads = [
+        threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+        for server in servers
+    ]
+    for thread in threads:
+        thread.start()
+    try:
+        yield f"http://127.0.0.1:{project.server_port}/api/projects/test", received, redirected
+    finally:
+        for server in servers:
+            server.shutdown()
+            server.server_close()
+        for thread in threads:
+            thread.join()
+
+
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+@pytest.mark.parametrize("method", ["GET", "POST"])
+@pytest.mark.parametrize("once", [False, True], ids=["request", "send_once"])
+def test_a_redirect_does_not_send_the_token_or_a_request_to_its_destination(status, method, once):
+    with redirecting_project(status) as (endpoint, received, redirected):
+        project = FoundryProject(endpoint, credential=lambda: TOKEN)
+        body = {"input": "test"} if method == "POST" else None
+        if once:
+            answer = project.send_once(method, "/test", body)
+            assert answer.status == status
+            assert TOKEN not in answer.text
+            assert TOKEN not in answer.header("Location")
+        else:
+            error = raised_by(lambda: project.request(method, "/test", body), FoundryRequestError)
+            assert error.status == status
+            assert TOKEN not in shown_by(error)
+        assert received == [f"Bearer {TOKEN}"]
+        assert redirected == []
