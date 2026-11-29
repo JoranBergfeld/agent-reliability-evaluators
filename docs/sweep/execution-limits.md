@@ -2,7 +2,7 @@
 
 An Evaluator sweep makes the Attempts you plan, under the limits you set. When some of that does not happen, because an Attempt timed out, the sweep was cancelled or a limit was reached, the sweep still returns a reliability scorecard. The scorecard says it is partial, names what is missing and why, and keeps every metric that can still be calculated.
 
-Nothing here lowers a metric. Only a completed Attempt has a task outcome. An Attempt that timed out, was cancelled or was retried is not a failed Task.
+Only a completed Attempt has a task outcome. A positively identified terminal agent-run failure under a verified fault is an unsuccessful Attempt for fault robustness, without a task outcome. An Attempt that timed out, was cancelled or was retried is not a failed Task.
 
 Every Task is run in a [controlled experiment](controlled-experiments.md).
 
@@ -37,14 +37,14 @@ No minimum number of Attempts and no limit is imposed. A Task with one Attempt r
 
 | `execution_status` | Meaning | Task outcome |
 | --- | --- | --- |
-| `completed` | The agent answered and the task-success rule decided the task outcome. | Yes |
+| `completed` | The agent answered. The task-success rule may have decided the task outcome, or its evidence may be unavailable. | If decided |
 | `failed` | The invocation raised an error. | None |
 | `timed_out` | The invocation reached its time limit. | None |
 | `cancelled` | The invocation ended with an error after the sweep was cancelled. | None |
 | `retried` | The invocation failed or timed out, and the Attempt was made again. | None |
-| `setup_failed`, `condition_not_met`, `cleanup_failed` | A customer control of an experiment failed. See [controlled experiments](controlled-experiments.md#when-a-control-fails). | See there |
+| `setup_failed`, `condition_not_met` | A customer control of an experiment failed. See [controlled experiments](controlled-experiments.md#when-a-control-fails). | See there |
 
-`execution_error` says why an Attempt did not complete. Evaluators leave out every Attempt that is not `completed` and count it as excluded.
+`execution_error` says why an Attempt did not complete. Evaluators leave out Attempts that are not `completed`, except for a positively identified terminal agent-run failure under a verified fault in fault robustness. A later cleanup failure is recorded in `lifecycle` without changing the completed Attempt's status; older `cleanup_failed` evidence is still readable.
 
 ## Time limits
 
@@ -61,12 +61,13 @@ In an experiment, an Attempt that timed out is still verified and cleaned up by 
 
 ## Retries
 
-A planned Attempt whose invocation `failed` or `timed_out` is made again, up to `max_retries` times.
+A planned Attempt whose invocation `failed` or `timed_out` is made again, up to `max_retries` times, unless the target positively identified a terminal agent-run failure.
 
 - The retried Attempt stays in the evidence. Its status becomes `retried` and its `execution_error` keeps why it did not complete.
 - The retry is another Attempt with its own identity, such as `close/baseline/attempt-2/retry-1`. Its `retry_of` names the Attempt it retries.
 - A completed Attempt is never retried, whatever its task outcome. Retrying task failures would hide the instability the metrics measure.
-- An Attempt that a customer control failed for (`setup_failed`, `condition_not_met`, `cleanup_failed`) is not retried. A retry is for an invocation of the agent. A failing control says that the test setup is broken, and making the Attempt again would not show otherwise.
+- A terminal agent-run failure is never retried, including one reported after the time limit. A late failure is not scored.
+- An Attempt that a customer control failed for (`setup_failed`, `condition_not_met`, or failed cleanup) is not retried. A retry is for an invocation of the agent. A failing control says that the test setup is broken, and making the Attempt again would not show otherwise.
 - A cancelled Attempt is not retried. No retry starts after the sweep was cancelled or the total time limit was reached.
 - When the retries run out, the last execution keeps its own status, `failed` or `timed_out`.
 
@@ -104,27 +105,19 @@ The sweep asks before every Attempt and every retry. Once the answer is `True`, 
 - An Attempt that is in flight is not interrupted. If it completes, it is kept as `completed`. If its invocation ends with an error, it is `cancelled` and not `failed`.
 - No further request is sent to the agent. An Attempt that completed after the sweep was cancelled is not followed by a confidence request, and records why it has no rating.
 - In an experiment, the controls of the Attempt in flight still run: its condition is verified and its state is cleaned up as the starting-state policy says. Under `continuing`, `clean_up` is invoked after the last Attempt that was made. An experiment that had not started is not started, and none of its controls is invoked.
-- `KeyboardInterrupt` and other exceptions that are not an `Exception` are not caught. They end the sweep without a scorecard. To stop a sweep and keep its evidence, use `cancellation`.
+- `KeyboardInterrupt` and abrupt process termination end the sweep without a scorecard. With `artifact_dir`, fully recorded earlier Attempts remain in `attempts.jsonl`; an in-flight Attempt is not guaranteed to be recorded. See [artifact recovery](../report/readme.md). To stop deliberately, use `cancellation` so the in-flight Attempt can finish and the sweep can produce a partial scorecard.
 
 ## Concurrency
 
-Experiments and their Attempts always run one after another. `max_concurrent_attempts` is retained as a recorded allowance for compatibility with earlier task-only sweeps, not a count of experiments or a request to run experiments concurrently:
+Experiments and their Attempts always run one after another. New sweeps require `max_concurrent_attempts=1` (the default) and reject other values before making any Attempt. A later experiment is not started if an earlier experiment failed to restore a resource it names in `authorized_resources` or `read_resources`. Experiments that do not name the unrestored resource continue, read-only ones included.
 
-```python
-scorecard = run_sweep(
-    experiments=experiments, agent_target=my_agent_target, metrics=["outcome_consistency"], max_concurrent_attempts=4
-)
-```
-
-This sweep still runs sequentially. A later experiment is not started if an earlier experiment failed to restore a resource it names in `authorized_resources` or `read_resources`. Experiments that do not name the unrestored resource continue, read-only ones included.
-
-The scorecard records the allowance that was declared, not observed parallelism:
+The scorecard records sequential execution:
 
 ```json
-"concurrency": {"mode": "concurrent", "max_concurrent_attempts": 4}
+"concurrency": {"mode": "sequential", "max_concurrent_attempts": 1}
 ```
 
-Without the declaration it records `"mode": "sequential"` and `"max_concurrent_attempts": 1`. Earlier task-only sweeps could use the allowance for concurrent Attempts; their records remain unchanged during recalculation. New sweeps accept only experiments, whose Attempts are made and listed in declaration order at every allowance.
+Earlier task-only scorecards that recorded a concurrency allowance remain unchanged during recalculation.
 
 ## What the scorecard says
 
@@ -238,7 +231,7 @@ Both lists are empty when none were. A metric that is `available` with a `cut_sh
 
 A [recalculation](late-and-corrected-outcomes.md#a-partial-scorecard-an-execution-failure-and-retries) with task outcomes supplied or corrected afterwards keeps all of this as it was: the scorecard stays partial, and a metric without a result still has none.
 
-An acceptance criterion on a metric without a result is not assessed, and the execution failure is its reason. A metric that kept its result in a partial scorecard is assessed like any other. To require a minimum amount of evidence, put `minimum_counts` in the criterion: see [acceptance criteria](../acceptance_criteria/readme.md).
+An acceptance criterion on a metric without a result is not assessed, and the execution failure is its reason. A metric with cut-short evidence is also not assessed by default, even when it kept a value. A criterion may explicitly opt in to assessing such a value with `allow_cut_short=True`; see [acceptance criteria](../acceptance_criteria/readme.md).
 
 Which Attempts supply a metric's evidence depends on the metric. Most are calculated from Attempts under the baseline of an experiment: for them, Attempts under a variation that were not made make the scorecard partial and do not, on their own, leave the metric without a result. A metric that compares a kind of variation with the baseline, such as fault robustness, is calculated from both conditions of the experiments that declare that kind, taken together. When Evaluators need separate Attempts, each is judged by the Attempts of its own set.
 
@@ -248,14 +241,14 @@ The specification leaves these open. They are stated so that you can disagree wi
 
 - **Limits belong to the Task.** The Task already carries its number of Attempts. An experiment has no second set of limits.
 - **Every Task belongs to an experiment.** The experiment records its condition and starting-state policy.
-- **The status of an execution says how the making of the Attempts ended, not whether each Attempt completed.** It is `completed` when every planned Attempt was made, as controlled experiments already had it. Attempts that did not complete are counted next to it and make the scorecard partial.
+- **The status of an execution says how the making of the Attempts ended, not whether each Attempt completed.** It is `completed` when every planned Attempt was made and the experiment was not stopped. Attempts that did not complete are counted next to it and make the scorecard partial.
 - **The sweep does not interrupt invocations.** It hands the limit to the agent target and measures. Abandoning a running invocation would let it overlap the next Attempt in a sweep that is declared sequential.
 - **A late answer is not scored.** An Attempt that ends after its limit is `timed_out` even when the agent answered.
 - **`retried` replaces the status, not the Attempt.** A retried Attempt reads `retried`. Whether it had failed or timed out is in its `execution_error`.
 - **A retry follows the starting-state policy and adds nothing to it.** Fresh state is prepared again. Continuing state continues.
 - **Only an invocation of the agent is retried.** A failed customer control is not.
-- **Experiments run sequentially.** Every Attempt and its controls finish before the next starts, including across experiments. The recorded concurrency allowance does not change that.
-- **A scorecard is partial as soon as one planned Attempt has no completed execution.** This holds even when every metric could still be calculated. It is also partial when Foundry-managed scoring gave no result for a selected metric, even when every Attempt completed.
+- **Experiments run sequentially.** Every Attempt and its controls finish before the next starts, including across experiments. New sweeps reject a concurrency allowance above 1.
+- **A scorecard is partial as soon as one planned Attempt has no completed execution.** This holds even when every metric could still be calculated. It is also partial when evidence collection or clean-up fails, or when Foundry-managed scoring gives no result for a selected metric, even when every Attempt completed.
 - **A metric without a result has no metric state.** Execution status is separate from metric state, so an execution failure is shown as `state: null` with `execution_failure`, not as a fifth state.
 - **A metric loses its result only when its Attempts were cut short.** Where every planned Attempt was made and some completed, the Evaluator's own result stands, an unavailable measurement included: only the Evaluator knows whether the Attempts it left out could have changed it. Conditional harm severity with no observed violation stays unavailable when one Attempt of several failed to execute.
 - **No confidence request after a cancellation.** Cancelling stops every further request to the agent, the follow-up of an Attempt that completed in flight included.

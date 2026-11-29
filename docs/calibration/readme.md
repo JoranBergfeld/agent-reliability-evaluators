@@ -158,7 +158,7 @@ scorecard = run_sweep(
 )
 ```
 
-The agent is asked for its confidence once per Attempt, however many of the three metrics are selected. Each selected metric is a separate entry in the scorecard with its own value, state, counts and details. Selecting `calibration` alone is enough to have the agent asked.
+The agent is asked for its confidence once per completed baseline Attempt, however many of the three metrics are selected. Each selected metric is a separate entry in the scorecard with its own value, state, counts and details. Selecting `calibration` alone is enough to have the agent asked.
 
 How the rating is collected, what the agent is shown, how its answer is read and when a rating is unavailable is the same for all three metrics: see [how the confidence rating is collected](../brier_based_score/readme.md#how-the-confidence-rating-is-collected).
 

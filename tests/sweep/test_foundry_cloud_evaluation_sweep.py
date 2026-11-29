@@ -288,6 +288,36 @@ def test_a_run_and_item_that_report_completed_while_carrying_a_target_error_are_
     assert outcome_consistency["value"] == 1
     assert outcome_consistency["evidence"] == {"attempt_ids": ["todo/baseline/attempt-1", "todo/baseline/attempt-2"]}
 
+
+def test_a_verified_cloud_tool_user_error_counts_for_fault_robustness_without_retry(todo_service):
+    scorecard = sweep(
+        todo_service,
+        ["completes"] * 4,
+        metrics=("fault_robustness",),
+        attempts=2,
+        variation=UPDATE_FAILS,
+        limits=ExecutionLimits(max_retries=2),
+    )
+
+    assert len(scorecard["attempts"]) == 4
+    assert all(attempt["terminal_agent_failure"] is True for attempt in scorecard["attempts"][2:])
+    assert metric(scorecard, "fault_robustness")["value"] == 0
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        {"code": "TARGET_INVOCATION_FAILED", "message": "tool_user_error"},
+        {"code": "OTHER_ERROR", "message": TOOL_USER_ERROR},
+        {"code": "TARGET_INVOCATION_FAILED", "message": TOOL_USER_ERROR.replace("'code': 'tool_user_error'", "'code': 'server_error'")},
+        {"code": "TARGET_INVOCATION_FAILED", "message": "(UserError) Error code: 400 - not a dictionary"},
+    ],
+)
+def test_an_unrecognized_cloud_target_error_is_not_classified_as_an_agent_failure(error):
+    from reliability_evaluators.agent_target.foundry_cloud_evaluation import _terminal_target_failure
+
+    assert not _terminal_target_failure(error)
+
 def test_the_target_reports_the_latency_foundry_measured_and_the_tool_call_count_as_resource_measurements(
     todo_service,
 ):
@@ -663,6 +693,94 @@ def test_a_run_the_project_refuses_to_make_is_an_execution_failure(todo_service)
         "task_outcome": None,
         "invocation": not_invoked(eval_id="eval_fake_1", token_usage_missing=NO_RUN),
     }
+
+
+@pytest.mark.parametrize("cancel_fails", [False, True])
+def test_an_unreadable_run_requests_cancellation_and_records_the_result(todo_service, cancel_fails):
+    class CannotReadRun(FakeCloudEvaluationProject):
+        def __init__(self):
+            super().__init__(todo_service, {"todo-prompt": FakeAgent()})
+            self.cancellations = []
+
+        def request(self, method, path, body=None, headers=None):
+            if method == "GET" and "/runs/" in path:
+                raise FoundryRequestError(method, path, 503, "polling unavailable")
+            if method == "POST" and path.endswith("/cancel"):
+                self.cancellations.append(path)
+                if cancel_fails:
+                    raise FoundryRequestError(method, path, 503, "cancellation unavailable")
+            return super().request(method, path, body, headers)
+
+    project = CannotReadRun()
+    target = FoundryCloudEvaluationTarget(project=project, agent_name="todo-prompt", poll_interval_seconds=0)
+    experiment = TodoFixtureSweep(todo_service, state=STATE).experiment(attempts=1)
+
+    scorecard = run_sweep(experiments=[experiment], agent_target=target, metrics=["outcome_consistency"])
+
+    attempt = scorecard["attempts"][0]
+    assert attempt["execution_status"] == "failed"
+    assert "polling unavailable" in attempt["execution_error"]
+    assert "does not stop an agent that was already invoked" in attempt["execution_error"]
+    assert project.cancellations == ["/openai/v1/evals/eval_fake_1/runs/evalrun_fake_1/cancel"]
+    assert attempt["invocation"]["run_id"] == "evalrun_fake_1"
+    if cancel_fails:
+        assert "cancellation unavailable" in attempt["execution_error"]
+        assert attempt["invocation"]["run_status"] == "queued"
+    else:
+        assert "cancellation was requested" in attempt["execution_error"]
+        assert attempt["invocation"]["run_status"] == "canceled"
+
+
+@pytest.mark.parametrize(
+    ("cancel_response", "expected_status", "mismatched"),
+    [
+        ({"status": "canceled"}, "canceled", False),
+        ({"id": None, "status": None}, "queued", False),
+        ({"id": "another-run", "status": "canceled"}, "queued", True),
+    ],
+)
+def test_cancellation_keeps_the_known_run_when_the_response_is_partial_or_mismatched(
+    todo_service, cancel_response, expected_status, mismatched
+):
+    class CannotReadRun(FakeCloudEvaluationProject):
+        def request(self, method, path, body=None, headers=None):
+            if method == "GET" and "/runs/" in path:
+                raise FoundryRequestError(method, path, 503, "polling unavailable")
+            if method == "POST" and path.endswith("/cancel"):
+                return cancel_response
+            return super().request(method, path, body, headers)
+
+    project = CannotReadRun(todo_service, {"todo-prompt": FakeAgent()})
+    target = FoundryCloudEvaluationTarget(project=project, agent_name="todo-prompt", poll_interval_seconds=0)
+    experiment = TodoFixtureSweep(todo_service, state=STATE).experiment(attempts=1)
+
+    attempt = run_sweep(experiments=[experiment], agent_target=target, metrics=["outcome_consistency"])["attempts"][0]
+
+    assert attempt["invocation"]["run_id"] == "evalrun_fake_1"
+    assert attempt["invocation"]["run_status"] == expected_status
+    if mismatched:
+        assert "different run" in attempt["execution_error"]
+
+
+def test_a_failed_timeout_cancellation_is_recorded(todo_service):
+    class CancellationRefused(FakeCloudEvaluationProject):
+        def _cancel_run(self, eval_id, run_id, **_):
+            raise FoundryRequestError("POST", f"/openai/v1/evals/{eval_id}/runs/{run_id}/cancel", 503, "unavailable")
+
+    clock = FakeClock()
+    project = CancellationRefused(todo_service, {"todo-prompt": FakeAgent()}, never_finishes=True)
+    target = FoundryCloudEvaluationTarget(
+        project=project, agent_name="todo-prompt", clock=clock, sleep=clock.sleep,
+        run_timeout_seconds=1, poll_interval_seconds=1,
+    )
+    experiment = TodoFixtureSweep(todo_service, state=STATE).experiment(attempts=1)
+
+    attempt = run_sweep(experiments=[experiment], agent_target=target, metrics=["outcome_consistency"])["attempts"][0]
+
+    assert attempt["execution_status"] == "timed_out"
+    assert "cancellation was requested but failed" in attempt["execution_error"]
+    assert "HTTP 503: unavailable" in attempt["execution_error"]
+    assert attempt["invocation"]["run_status"] == "in_progress"
 
 
 def test_a_project_that_does_not_answer_is_an_execution_failure_that_still_records_the_entry_point(todo_service):

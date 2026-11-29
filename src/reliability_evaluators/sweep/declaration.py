@@ -73,8 +73,9 @@ class ExecutionLimits:
     An Attempt that is already running is bounded by `attempt_timeout_seconds` only.
 
     `max_retries` is how often a planned Attempt is made again after the invocation of the
-    agent failed or timed out. A completed Attempt is never retried, whatever its task
-    outcome, and neither is one that a customer control failed for.
+    agent failed or timed out. A positively identified terminal agent-run failure is not
+    retried. Neither is a completed Attempt, whatever its task outcome, or one that a
+    customer control failed for.
     """
 
     attempt_timeout_seconds: float | None = None
@@ -228,12 +229,12 @@ class CustomerControls(Protocol):
 class Experiment:
     """A controlled experiment on one Task, declared before any Attempt is made.
 
-    The Task is attempted `task.attempts` times under the baseline and, when a variation
-    is declared, as many times under the variation. Under a prompt variation it is attempted
-    as many times under each prompt variant. Everything else is held fixed.
+    The Task is attempted `task.attempts` times under the baseline and under each separately
+    declared variation. Under a prompt variation it is attempted as many times under each
+    prompt variant. Everything else is held fixed.
 
-    Nothing here has a default except the test resources: the starting-state policy in
-    particular is always declared, so that state never continues by accident.
+    Use `variation` for one condition or `variations` for several, not both. With neither,
+    only the baseline is attempted. The starting-state policy is always declared.
     """
 
     experiment_id: str
@@ -245,9 +246,9 @@ class Experiment:
     # "fresh" or "continuing". See StartingStatePolicy.
     starting_state: StartingStatePolicy
     baseline: Condition
-    # The one intended difference from the baseline, with the kind that says what it changes.
-    # None: the baseline only.
-    variation: Condition | None
+    # Each variation is separate and compared with the same baseline.
+    variation: Condition | None = None
+    variations: Sequence[Condition] = ()
     controls: CustomerControls
     # Whether the agent or the controls can change anything outside the conversation.
     write_capable: bool
@@ -291,10 +292,22 @@ class Experiment:
         if self.variation is not None:
             if not isinstance(self.variation, Condition):
                 raise ValueError(f"{this} declares its variation as a Condition or as None, got {self.variation!r}")
-            if self.variation.condition_id == self.baseline.condition_id:
+        if isinstance(self.variations, (str, bytes)) or not isinstance(self.variations, Sequence):
+            raise ValueError(f"{this} declares variations as a list of Conditions, got {self.variations!r}")
+        if any(not isinstance(variation, Condition) for variation in self.variations):
+            raise ValueError(f"{this} declares variations as a list of Conditions, got {self.variations!r}")
+        object.__setattr__(self, "variations", tuple(self.variations))
+        if self.variation is not None and self.variations:
+            raise ValueError(f"{this} declares either variation or variations, not both")
+        identities = {self.baseline.condition_id}
+        for variation in self.declared_variations():
+            if variation.condition_id == self.baseline.condition_id:
                 raise ValueError(
                     f"the variation of {this} differs from the baseline, and both are {self.baseline.condition_id!r}"
                 )
+            if variation.condition_id in identities:
+                raise ValueError(f"{this} declares more than one condition as {variation.condition_id!r}")
+            identities.add(variation.condition_id)
         for point in LifecyclePoint:
             if not callable(getattr(self.controls, point.value, None)):
                 raise ValueError(f"the controls of {this} have no {point.value} control")
@@ -353,12 +366,13 @@ class Experiment:
                 f"{this} declares a prompt variation, so it declares the prompt variants that the customer "
                 "supplies or approves. The sweep generates none"
             )
-        if self.variation.parameters != self.baseline.parameters:
-            raise ValueError(
-                f"the prompt variation of {this} changes the wording of the instruction and nothing else, so its "
-                f"parameters are those of the baseline. The baseline declares {self.baseline.parameters!r} and "
-                f"the variation {self.variation.parameters!r}"
-            )
+        for variation in self.declared_variations():
+            if variation.kind is VariationKind.PROMPT and variation.parameters != self.baseline.parameters:
+                raise ValueError(
+                    f"the prompt variation of {this} changes the wording of the instruction and nothing else, so its "
+                    f"parameters are those of the baseline. The baseline declares {self.baseline.parameters!r} and "
+                    f"the variation {variation.parameters!r}"
+                )
         texts = {self.task.prompt: "the Task's own prompt"}
         identities: set[str] = set()
         for variant in self.prompt_variants:
@@ -373,21 +387,29 @@ class Experiment:
             texts[variant.text] = f"the prompt variant {variant.variant_id!r}"
 
     def varies_prompt(self) -> bool:
-        """Whether the variation is the wording of the instruction."""
-        return self.variation is not None and self.variation.kind is VariationKind.PROMPT
+        """Whether any variation changes the wording of the instruction."""
+        return any(variation.kind is VariationKind.PROMPT for variation in self.declared_variations())
 
-    def attempts_planned(self, role: ConditionRole) -> int:
+    def declared_variations(self) -> tuple[Condition, ...]:
+        """The separate variations, whether declared in the single or multiple form."""
+        return (self.variation,) if self.variation is not None else tuple(self.variations)
+
+    def attempts_planned(self, role: ConditionRole, kind: VariationKind | None = None) -> int:
         """How many Attempts are planned under a condition: `task.attempts`, or as many under each prompt variant."""
         if role is ConditionRole.BASELINE:
             return self.task.attempts
-        if self.variation is None:
-            return 0
-        return self.task.attempts * (len(self.prompt_variants) if self.varies_prompt() else 1)
+        return self.task.attempts * sum(
+            len(self.prompt_variants) if variation.kind is VariationKind.PROMPT else 1
+            for variation in self.declared_variations()
+            if kind is None or variation.kind is kind
+        )
 
     def conditions(self) -> tuple[tuple[ConditionRole, Condition], ...]:
         """The conditions Attempts are made under, the baseline first."""
-        declared = ((ConditionRole.BASELINE, self.baseline), (ConditionRole.VARIATION, self.variation))
-        return tuple((role, condition) for role, condition in declared if condition is not None)
+        return (
+            (ConditionRole.BASELINE, self.baseline),
+            *((ConditionRole.VARIATION, condition) for condition in self.declared_variations()),
+        )
 
     def to_dict(self) -> dict[str, Any]:
         """The declaration as it is recorded in the scorecard."""
@@ -398,6 +420,7 @@ class Experiment:
             "starting_state": self.starting_state.value,
             "baseline": self.baseline.to_dict(),
             "variation": None if self.variation is None else self.variation.to_dict(),
+            **({"variations": [condition.to_dict() for condition in self.variations]} if self.variations else {}),
             "write_capable": self.write_capable,
             "authorized_resources": list(self.authorized_resources),
             # Recorded only when declared, so that a declaration without them is recorded as before.

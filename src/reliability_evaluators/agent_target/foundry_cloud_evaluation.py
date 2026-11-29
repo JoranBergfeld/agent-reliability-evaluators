@@ -6,6 +6,7 @@ Foundry-managed scoring uses. See docs/foundry_cloud_evaluation/readme.md.
 
 from __future__ import annotations
 
+import ast
 import contextlib
 import json
 import threading
@@ -16,7 +17,7 @@ from typing import Any, Callable, Iterator
 
 from ..evidence import ActionEvent, InvocationEvidence, ResourceMeasurement, ResourceType
 from ..foundry import ENDED, AgentDetails, FoundryRequestError, Project, output_items_of, read_agent_details
-from .foundry_hosted import FoundryHostedAgentTarget, output_items, output_text
+from .foundry_hosted import FoundryHostedAgentTarget, is_tool_user_error, output_items, output_text
 from .foundry_prompt_agent import TOOL_CHOICE_NONE, failure_of_a_response, not_isolated, tool_calls_of_a_response
 from .foundry_prompt_agent import USAGE_SOURCE as USAGE_SOURCE_OF_A_RESPONSE
 from .interface import (
@@ -122,10 +123,10 @@ class FoundryCloudEvaluationTarget:
 
     `run_timeout_seconds` is how long the target waits for a run to end, from when it is
     invoked for the Attempt, unless a time limit is declared for the Attempt: the target then
-    stops at that limit. Either way it asks the project to cancel the run, which does not stop
-    an agent that was already invoked. `poll_interval_seconds` is how often it asks the project
-    for the run. `clock` gives seconds and never runs backwards, and `sleep` waits for a number
-    of them.
+    stops at that limit. It also asks the project to cancel when the run cannot be read. In
+    either case cancellation does not stop an agent that was already invoked.
+    `poll_interval_seconds` is how often it asks the project for the run. `clock` gives seconds
+    and never runs backwards, and `sleep` waits for a number of them.
 
     The target asks a prompt agent for its confidence rating in an isolated follow-up, and a hosted
     agent not at all: see `isolated_follow_up` and `elicit_confidence`.
@@ -203,7 +204,13 @@ class FoundryCloudEvaluationTarget:
         invocation = recorded.invocation()
         failure = _failure_of(recorded.run, items, recorded.item, request.attempt_id)
         if failure is not None:
-            raise InvocationFailed(failure, invocation=invocation)
+            sample = (recorded.item or {}).get("sample") or {}
+            raise InvocationFailed(
+                failure,
+                invocation=invocation,
+                terminal_agent_failure=recorded.run.get("status") == "completed"
+                and _terminal_target_failure(sample.get("error")),
+            )
         return AgentResponse(
             output=recorded.item["datasource_item"].get("sample.output_text") or "",
             resource_measurements=_resource_measurements(invocation),
@@ -393,25 +400,42 @@ class FoundryCloudEvaluationTarget:
             remaining = deadline - self._clock()
             if remaining <= 0:
                 status = recorded.run.get("status")
-                try:
-                    cancelled = self._project.request("POST", f"{run_path}/cancel")
-                    if isinstance(cancelled, dict):
-                        recorded.run = cancelled
-                except FoundryRequestError:
-                    # The timeout is what the caller is told. A run that could not be cancelled ends by itself.
-                    pass
+                cancellation = self._cancel(recorded, run_path)
                 raise RunTimedOut(
                     f"the cloud evaluation run {run_id} had not ended within {limit:g} seconds, in status "
-                    f"{status!r}. Its cancellation was requested, which does not stop an agent that was already "
-                    "invoked",
+                    f"{status!r}. {cancellation}",
                     invocation=recorded.invocation(),
                 )
             self._sleep(min(self._poll_interval_seconds, remaining))
-            with _asking(recorded, f"the cloud evaluation run {run_id} could not be read"):
+            try:
                 answered = self._project.request("GET", run_path)
+            except FoundryRequestError as error:
+                cancellation = self._cancel(recorded, run_path)
+                raise InvocationFailed(
+                    f"the cloud evaluation run {run_id} could not be read: {error}. {cancellation}",
+                    invocation=recorded.invocation(),
+                ) from error
             # An answer that is no run says nothing about the run, so the run is asked for again.
             if isinstance(answered, dict):
                 recorded.run = answered
+
+    def _cancel(self, recorded: _Recorded, run_path: str) -> str:
+        try:
+            cancelled = self._project.request("POST", f"{run_path}/cancel")
+        except FoundryRequestError as error:
+            return (
+                f"Its cancellation was requested but failed: {error}; cancellation does not stop an agent "
+                "that was already invoked"
+            )
+        if isinstance(cancelled, dict):
+            run_id = recorded.run.get("id")
+            if cancelled.get("id") not in (None, run_id):
+                return (
+                    "Its cancellation was requested, but the project returned a different run, so its status "
+                    "is unknown; cancellation does not stop an agent that was already invoked"
+                )
+            recorded.run = {**recorded.run, **{key: value for key, value in cancelled.items() if value is not None}}
+        return "Its cancellation was requested, which does not stop an agent that was already invoked"
 
 
 @dataclass
@@ -566,6 +590,21 @@ def _error_of(run: dict[str, Any]) -> Any:
     if isinstance(error, dict) and not any(value for value in error.values()):
         return None
     return error
+
+
+def _terminal_target_failure(error: Any) -> bool:
+    """Recognize the observed cloud wrapper around a structured tool user error."""
+    if not isinstance(error, dict) or error.get("code") != "TARGET_INVOCATION_FAILED":
+        return False
+    message = error.get("message")
+    prefix = "(UserError) Error code: 400 - "
+    if not isinstance(message, str) or not message.startswith(prefix) or len(message) > 10000:
+        return False
+    try:
+        body = ast.literal_eval(message[len(prefix):])
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return False
+    return isinstance(body, dict) and is_tool_user_error(body.get("error"))
 
 
 def _described(error: Any) -> str:

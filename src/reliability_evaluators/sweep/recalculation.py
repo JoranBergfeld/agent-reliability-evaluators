@@ -18,6 +18,7 @@ from typing import Any, Iterable, Iterator, Mapping, Sequence
 from ..evaluators import RELIABILITY_METRICS, MetricState, ScoringPath
 from ..evidence import (
     Attempt,
+    ConditionRole,
     EvidenceError,
     OutcomeCorrection,
     TaskEvidence,
@@ -660,8 +661,8 @@ def evidence_given(
     # whichever set the Evaluator was given, and each is named once.
     task_of = {
         experiment_id: task_id
-        for experiment_id, task_id, variation_kind in map(_recorded_experiment, earlier.experiments)
-        if variation_kind == kind.value
+        for experiment_id, task_id, variation_kinds in map(_recorded_experiment, earlier.experiments)
+        if kind.value in variation_kinds
     }
     for attempt in attempts:
         if attempt.experiment_id not in task_of:
@@ -670,23 +671,36 @@ def evidence_given(
                 f"{attempt.attempt_id!r}, which was not made in an experiment whose variation is of the kind "
                 f"{kind.value!r}"
             )
+        if attempt.condition_role is ConditionRole.VARIATION and attempt.intended_condition.kind is not kind:
+            raise EvidenceError(
+                f"the Evaluator of {evaluation.evaluator.evaluator.definition.metric.metric_id!r} used Attempt "
+                f"{attempt.attempt_id!r}, which was made under a different kind of variation"
+            )
     return group_under(task_of.values(), attempts, lambda attempt: task_of[attempt.experiment_id])
 
 
-def _recorded_experiment(recorded: Any) -> tuple[str, str, Any]:
-    """The identity of a recorded experiment, its Task, and the kind of its variation if it declares one."""
+def _recorded_experiment(recorded: Any) -> tuple[str, str, tuple[Any, ...]]:
+    """The identity, Task and variation kinds of a recorded experiment."""
     variation = recorded.get("variation") if isinstance(recorded, Mapping) else None
+    variations = recorded.get("variations") if isinstance(recorded, Mapping) else None
     if (
         not isinstance(recorded, Mapping)
         or not isinstance(recorded.get("experiment_id"), str)
         or not isinstance(recorded.get("task_id"), str)
         or not isinstance(variation, (Mapping, type(None)))
+        or (variations is not None and (
+            not isinstance(variations, list)
+            or not variations
+            or any(not isinstance(item, Mapping) for item in variations)
+            or variation is not None
+        ))
     ):
         raise EvidenceError(
             "an experiment is recorded as an object with its experiment_id, its task_id and its variation. "
             f"Got {recorded!r}"
         )
-    return recorded["experiment_id"], recorded["task_id"], None if variation is None else variation.get("kind")
+    all_variations = variations if variations is not None else ([] if variation is None else [variation])
+    return recorded["experiment_id"], recorded["task_id"], tuple(item.get("kind") for item in all_variations)
 
 
 def _require_reproduced(earlier: EarlierScorecard, reproduced: Mapping[str, Any]) -> None:

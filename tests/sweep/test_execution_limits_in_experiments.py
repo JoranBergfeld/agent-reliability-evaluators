@@ -324,7 +324,7 @@ class NoControls:
         pass
 
 
-def test_the_attempts_of_an_experiment_run_one_after_another_whatever_concurrency_is_declared():
+def test_the_attempts_of_an_experiment_run_one_after_another():
     # The agent only answers when two invocations are in flight at once. In an experiment that never happens.
     experiment = Experiment(
         experiment_id="close-item",
@@ -346,11 +346,11 @@ def test_the_attempts_of_an_experiment_run_one_after_another_whatever_concurrenc
         experiments=[experiment],
         agent_target=MeetingAgentTarget(wait_seconds=0.05),
         metrics=["outcome_consistency"],
-        max_concurrent_attempts=2,
+        max_concurrent_attempts=1,
     )
 
     assert [entry["execution_status"] for entry in scorecard["attempts"]] == ["failed", "failed"]
-    assert scorecard["concurrency"] == {"mode": "concurrent", "max_concurrent_attempts": 2}
+    assert scorecard["concurrency"] == {"mode": "sequential", "max_concurrent_attempts": 1}
 
 
 def synthetic_experiment(task_id, *, writes=(), reads=(), controls=None):
@@ -378,7 +378,7 @@ def test_an_unrestored_resource_stops_only_the_experiments_that_read_or_change_i
         def clean_up(self, context):
             raise RuntimeError("could not restore the resource")
 
-    for concurrency in (1, 2):
+    for concurrency in (1,):
         scorecard = run_sweep(
             experiments=[
                 synthetic_experiment("writer", writes=["shared"], controls=FailedCleanup()),
@@ -405,7 +405,7 @@ def test_an_unrestored_resource_stops_only_the_experiments_that_read_or_change_i
             max_concurrent_attempts=concurrency,
         )
         assert [(attempt["task_id"], attempt["execution_status"]) for attempt in scorecard["attempts"]] == [
-            ("writer", "cleanup_failed"),
+            ("writer", "completed"),
             ("independent-reader", "completed"),
             ("other-reader", "completed"),
             ("unrelated-writer", "completed"),

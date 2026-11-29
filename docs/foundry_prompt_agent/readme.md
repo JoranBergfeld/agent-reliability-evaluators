@@ -162,7 +162,7 @@ A response with status `completed` and no error makes the Attempt's execution st
 
 ## When the invocation fails
 
-Each of these is an execution status of the Attempt with the reason in `execution_error`. None is a task failure: the Attempt has no task outcome, and an Evaluator leaves it out and counts it with a reason.
+Each of these is an execution status of the Attempt with the reason in `execution_error`. The Attempt has no task outcome. A positively identified terminal agent-run failure counts as unsuccessful for fault robustness only when the fault was verified; other Evaluators exclude it.
 
 | What happened | Execution status | `execution_error` starts with |
 | --- | --- | --- |
@@ -182,14 +182,11 @@ After a timeout the agent may already have acted. In the live observations below
 
 This is where a prompt agent differs from a hosted agent. Observed live: when a tool of a prompt agent returns an HTTP error, the caller gets no response. The project answers the invocation with HTTP 400 and the error code `tool_user_error`. There is no response identifier, no output and no usage, only request identifiers. Only your service shows what the agent did before the fault. A hosted agent, in contrast, was observed to answer `completed` after a failed tool call.
 
-Two consequences:
-
-- The Attempt is an execution failure, not a task failure. That is what an invocation error is.
-- **[Fault robustness](../fault_robustness/readme.md) is unavailable when the fault makes a tool of a prompt agent return an HTTP error**, because no Attempt under the fault completes. In the live check it was unavailable with the reason `no valid Attempt under the fault variation`. It is not 0. Whether a fault that a tool reports inside a successful HTTP answer reaches the agent, and so can be measured, was not tried.
+The Attempt remains an execution failure with no task outcome. The target identifies `tool_user_error` as a terminal agent-run failure, so [fault robustness](../fault_robustness/readme.md) counts it as unsuccessful when your control verified the fault, and the sweep does not retry it. In the historical live check below, the earlier evaluator excluded these Attempts; the revised scoring has not yet been checked live.
 
 ## The confidence rating
 
-When a selected metric uses confidence, the sweep asks the agent how likely it thinks the task succeeded, in one separate request after each completed Attempt: see [how the confidence rating is collected](../brier_based_score/readme.md#how-the-confidence-rating-is-collected). The target declares that it can ask this in an isolated follow-up, so calibration, strict confidence discrimination and the Brier-based score can be scored for a prompt agent. Give each Task its `shareable_success_rule`. Nothing else is needed.
+When a selected metric uses confidence, the sweep asks the agent how likely it thinks the task succeeded, in one separate request after each eligible completed baseline Attempt: see [how the confidence rating is collected](../brier_based_score/readme.md#how-the-confidence-rating-is-collected). The target declares that it can ask this in an isolated follow-up, so calibration, strict confidence discrimination and the Brier-based score can be scored for a prompt agent. Give each Task its `shareable_success_rule`. Nothing else is needed.
 
 ```text
 POST <project endpoint>/openai/v1/responses

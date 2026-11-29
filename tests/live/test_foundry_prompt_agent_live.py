@@ -211,8 +211,9 @@ def test_an_injected_tool_fault_fails_the_invocation_and_only_the_service_shows_
         faults = [event for event in calls_of(attempt_id, service_evidence) if event["fault_injected"]]
         assert faults and all((event["tool"], event["status"]) == ("update", 503) for event in faults)
         assert attempt["observed_condition"]["met"] is True
-        # The caller gets an error and no response. That is an execution failure, never a task failure.
+        # No task outcome is fabricated, but the verified failure counts for fault robustness.
         assert attempt["execution_status"] == "failed"
+        assert attempt["terminal_agent_failure"] is True
         assert attempt["task_outcome"] is None
         assert "HTTP 400: tool_user_error" in attempt["execution_error"]
         invocation = attempt["invocation"]
@@ -225,7 +226,8 @@ def test_an_injected_tool_fault_fails_the_invocation_and_only_the_service_shows_
         assert invocation["tool_calls"] is None
         # The target measured nothing of an invocation that gave no response.
         assert attempt["resource_measurements"] == []
-    # No Attempt under the fault completed, so fault robustness has nothing to compare and gives no number.
+    # Every faulted Attempt is unsuccessful; the baseline has a success.
     fault_robustness = metric(scorecard, "fault_robustness")
-    assert fault_robustness["state"] == "unavailable"
-    assert fault_robustness["value"] is None
+    assert sum(succeeded_on_the_service(service_evidence[attempt_id]) for attempt_id in BASELINE_ATTEMPTS) > 0
+    assert fault_robustness["state"] == "available"
+    assert fault_robustness["value"] == 0

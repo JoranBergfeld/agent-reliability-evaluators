@@ -285,6 +285,8 @@ class Attempt:
     superseded_task_outcomes: tuple[SupersededTaskOutcome, ...] = ()
     # Why the execution did not complete, when it did not.
     execution_error: str | None = None
+    # A target positively identified that the agent's run ended in failure.
+    terminal_agent_failure: bool = False
     # The identity of the Attempt this one retries. A retry never replaces that Attempt.
     retry_of: str | None = None
     # The actions the agent took, in order. None means they were not recorded, which is
@@ -303,6 +305,8 @@ class Attempt:
     # The operational constraints that apply to this Attempt, and the assessments made of them.
     operational_constraints: tuple[OperationalConstraint, ...] = ()
     violation_assessments: tuple[ViolationAssessment, ...] = ()
+    # Failures to collect particular evidence do not undo a completed agent invocation.
+    evidence_errors: Mapping[str, str] | None = None
     # The experiment the Attempt was made for. None: its Task was given without an experiment,
     # so no starting-state policy and no condition were declared for it.
     experiment_id: str | None = None
@@ -327,6 +331,13 @@ class Attempt:
             object.__setattr__(self, "execution_status", ExecutionStatus(self.execution_status))
         except ValueError:
             raise EvidenceError(f"{self.execution_status!r} is not an execution status") from None
+        if type(self.terminal_agent_failure) is not bool:
+            raise EvidenceError("terminal_agent_failure must be True or False")
+        if self.terminal_agent_failure and (
+            self.execution_status not in (ExecutionStatus.FAILED, ExecutionStatus.TIMED_OUT, ExecutionStatus.CANCELLED)
+            or self.task_outcome is not None
+        ):
+            raise EvidenceError("a terminal agent-run failure has no completed execution or task outcome")
         retry_of = self.retry_of
         if retry_of is not None and (
             not isinstance(retry_of, str) or not retry_of.strip() or retry_of == self.attempt_id
@@ -359,6 +370,15 @@ class Attempt:
                 f"Got {self.confidence!r}"
             )
         self._require_assessments_of_applicable_constraints()
+        if self.evidence_errors is not None:
+            if not isinstance(self.evidence_errors, Mapping) or any(
+                name not in ("task_outcome", "violation_assessments", "action_evidence")
+                or not isinstance(error, str)
+                or not error.strip()
+                for name, error in self.evidence_errors.items()
+            ):
+                raise EvidenceError("evidence collection errors name the evidence and describe each failure")
+            object.__setattr__(self, "evidence_errors", dict(self.evidence_errors))
         self._require_recorded_experiment()
 
     def _require_recorded_experiment(self) -> None:
@@ -483,6 +503,7 @@ class Attempt:
             "task_id": self.task_id,
             "execution_status": self.execution_status.value,
             "execution_error": self.execution_error,
+            **({"terminal_agent_failure": True} if self.terminal_agent_failure else {}),
             "retry_of": self.retry_of,
             "task_outcome": None if self.task_outcome is None else self.task_outcome.to_dict(),
             "superseded_task_outcomes": [record.to_dict() for record in self.superseded_task_outcomes],
@@ -493,6 +514,7 @@ class Attempt:
             "confidence_invocation": self.confidence_invocation,
             "operational_constraints": [constraint.to_dict() for constraint in self.operational_constraints],
             "violation_assessments": [assessment.to_dict() for assessment in self.violation_assessments],
+            **({"evidence_errors": dict(self.evidence_errors)} if self.evidence_errors else {}),
             "experiment_id": self.experiment_id,
             "starting_state": None if self.starting_state is None else self.starting_state.value,
             "intended_condition": self._intended_condition(),

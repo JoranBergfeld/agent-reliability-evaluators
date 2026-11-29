@@ -174,7 +174,7 @@ A sweep that is too large for one managed run has no result for the metric, and 
 
 ## How the confidence rating is collected
 
-The sweep asks only when a selected metric uses confidence. For each Attempt, in this order:
+The sweep asks only when a selected metric uses confidence, and only for completed baseline Attempts. For each such Attempt, in this order:
 
 1. The agent is invoked for the Attempt.
 2. The task-success rule decides the task outcome. The rating does not exist yet, so the outcome cannot depend on it.
@@ -206,6 +206,7 @@ The rating says how likely the agent thinks the task **succeeded**. It is not ho
 | The agent target declares `IsolatedFollowUp(supported=False, reason=...)` | `the agent target does not support an isolated follow-up`, followed by the target's reason |
 | The Task has no `shareable_success_rule` | `the Task's success rule cannot be shared with the agent` |
 | The Attempt did not complete, which includes one that timed out, answered after its time limit or was cancelled | `the Attempt did not complete, so no confidence request was sent` |
+| The Attempt completed under a variation | `confidence metrics use baseline Attempts only, so no confidence request was sent` |
 | The sweep was cancelled while the Attempt was in flight, and the Attempt completed | `the sweep was cancelled, so no confidence request was sent` |
 | No selected metric uses confidence | nothing: `confidence` is `null` |
 

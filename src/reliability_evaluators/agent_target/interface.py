@@ -51,12 +51,19 @@ class InvocationFailed(Exception):
 
     An agent target may raise any exception from `invoke`. Raising this one keeps
     `invocation` on the Attempt, in the form `AgentResponse.invocation` has. A subclass that
-    is also a `TimeoutError` does so for an invocation that timed out.
+    is also a `TimeoutError` does so for an invocation that timed out. A target may set
+    `terminal_agent_failure` only when it positively identified a failed agent run, not
+    when the platform failed or the cause is unknown.
     """
 
-    def __init__(self, message: str, *, invocation: Mapping[str, Any] | None = None):
+    def __init__(
+        self, message: str, *, invocation: Mapping[str, Any] | None = None, terminal_agent_failure: bool = False
+    ):
+        if type(terminal_agent_failure) is not bool:
+            raise ValueError("terminal_agent_failure must be True or False")
         super().__init__(message)
         self.invocation = invocation
+        self.terminal_agent_failure = terminal_agent_failure
 
 
 @dataclass(frozen=True, kw_only=True)

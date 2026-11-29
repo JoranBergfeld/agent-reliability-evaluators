@@ -11,14 +11,16 @@ from ..evidence import (
     Condition,
     ConditionRole,
     ConfidenceUnavailable,
+    EvidenceError,
     ExecutionStatus,
     LifecyclePoint,
     LifecycleStep,
     ObservedCondition,
     PromptVariant,
     StartingStatePolicy,
+    VariationKind,
 )
-from .confidence import ATTEMPT_NOT_COMPLETED
+from .confidence import ATTEMPT_NOT_COMPLETED, VARIATION_NOT_SCORED
 from .declaration import ControlContext, CustomerControls, Experiment, Task
 from .execution import AttemptGate, Execution, execution_identity, execution_of, has_a_retry_left
 
@@ -27,9 +29,9 @@ from .execution import AttemptGate, Execution, execution_identity, execution_of,
 ConfidenceFollowUp = Callable[[Attempt], Attempt]
 
 # Invokes the agent for one Attempt of a Task, given the Attempt's identity and the identity
-# of the Attempt it retries, if any, and decides its task outcome. Returns the Attempt and
-# its confidence follow-up. The lifecycle knows nothing else about the agent.
-MakeAttempt = Callable[[Task, str, "str | None"], tuple[Attempt, ConfidenceFollowUp]]
+# of the Attempt it retries, if any, and decides its task outcome. Returns the Attempt,
+# its confidence follow-up and any fatal evidence-validation error.
+MakeAttempt = Callable[[Task, str, "str | None"], tuple[Attempt, ConfidenceFollowUp, EvidenceError | None]]
 
 
 @dataclass(frozen=True)
@@ -49,6 +51,7 @@ def run_experiments(
     attempts: list[Attempt],
     unrestored: dict[str, str] | None = None,
     attempt_set: int = 1,
+    record_attempt: Callable[[Attempt], None] | None = None,
 ) -> list[Execution]:
     """Run the experiments in the order declared. Returns what became of the Attempts planned for each.
 
@@ -77,6 +80,7 @@ def run_experiments(
         ask_confidence=ask_confidence,
         gate_for=gate_for,
         attempt_set=attempt_set,
+        record_attempt=record_attempt,
     )
     return [run_one(experiment, attempts, unrestored) for experiment in experiments]
 
@@ -90,6 +94,7 @@ def _run_recorded_experiment(
     ask_confidence: bool,
     gate_for: Callable[[Task], AttemptGate],
     attempt_set: int,
+    record_attempt: Callable[[Attempt], None] | None,
 ) -> Execution:
     """Run one experiment unless it depends on an unrestored test resource, and record what became of it."""
     gate = gate_for(experiment.task)
@@ -98,7 +103,7 @@ def _run_recorded_experiment(
         (unrestored[resource] for resource in experiment.resource_dependencies() if resource in unrestored), None
     )
     if stop_reason is None:
-        made, stop = _run_experiment(experiment, make_attempt, ask_confidence, gate, attempts)
+        made, stop = _run_experiment(experiment, make_attempt, ask_confidence, gate, attempts, record_attempt)
         if stop is not None:
             stop_reason = stop.reason
             if stop.unrestored:
@@ -108,7 +113,6 @@ def _run_recorded_experiment(
                         f"experiment {experiment.experiment_id!r} did not restore the test resource "
                         f"{resource!r}: {stop.reason}",
                     )
-    # An experiment whose every Attempt was made completed, even if its last clean-up failed.
     return execution_of(
         experiment.task, made, gate, experiment=experiment, stop_reason=stop_reason, attempt_set=attempt_set
     )
@@ -120,6 +124,7 @@ def _run_experiment(
     ask_confidence: bool,
     gate: AttemptGate,
     attempts: list[Attempt],
+    record_attempt: Callable[[Attempt], None] | None,
 ) -> tuple[list[list[Attempt]], _Stop | None]:
     """Make the Attempts of an experiment until they are all made or something stops the experiment.
 
@@ -147,14 +152,23 @@ def _run_experiment(
                 experiment,
                 replace(context, attempt_id=execution_identity(context.attempt_id, retry)),
             )
-            controlled.make(
-                make_attempt,
-                ask_confidence,
-                prepares=fresh or (number == 1 and retry == 0),
-                retry_of=executions[-1].attempt_id if executions else None,
-            )
-            if fresh:
+            try:
+                controlled.make(
+                    make_attempt,
+                    ask_confidence,
+                    prepares=fresh or (number == 1 and retry == 0),
+                    retry_of=executions[-1].attempt_id if executions else None,
+                )
+            except BaseException:
                 controlled.clean_up()
+                raise
+            if fresh or controlled.fatal_error is not None:
+                controlled.clean_up()
+            if controlled.fatal_error is not None:
+                _keep_attempt(controlled, executions, attempts, retried=False, record_attempt=record_attempt)
+                if controlled.stop is not None:
+                    raise EvidenceError(f"{controlled.fatal_error}; {controlled.stop.reason}") from controlled.fatal_error
+                raise controlled.fatal_error
             retryable = has_a_retry_left(controlled.attempt, experiment.task, retry)
             # What follows this Attempt, if anything does: its retry, or the next planned Attempt.
             proceeds = controlled.stop is None and (retryable or len(made) < len(plan)) and gate.may_start()
@@ -164,11 +178,30 @@ def _run_experiment(
                 controlled.clean_up()
                 if controlled.stop is not None:
                     proceeds = retries = False
-            attempt = controlled.recorded(retried=retries)
-            executions.append(attempt)
-            attempts.append(attempt)
+            _keep_attempt(controlled, executions, attempts, retried=retries, record_attempt=record_attempt)
             stop = stop or controlled.stop
     return made, stop
+
+
+def _keep_attempt(
+    controlled: _ControlledAttempt,
+    executions: list[Attempt],
+    attempts: list[Attempt],
+    *,
+    retried: bool,
+    record_attempt: Callable[[Attempt], None] | None,
+) -> None:
+    attempt = controlled.recorded(retried=retried)
+    executions.append(attempt)
+    attempts.append(attempt)
+    try:
+        if record_attempt is not None:
+            record_attempt(attempt)
+    except BaseException:
+        if not any(step.point is LifecyclePoint.CLEAN_UP for step in controlled.steps):
+            controlled.clean_up()
+        executions[-1] = attempts[-1] = controlled.recorded(retried=False)
+        raise
 
 
 def planned_attempt_ids(experiment: Experiment) -> list[str]:
@@ -209,7 +242,7 @@ def _prompts_under(
 
     Each comes with the part of the Attempt identity that says what the Attempt is made under.
     """
-    if role is ConditionRole.VARIATION and experiment.varies_prompt():
+    if role is ConditionRole.VARIATION and condition.kind is VariationKind.PROMPT:
         return [(f"{condition.condition_id}/{variant.variant_id}", variant) for variant in experiment.prompt_variants]
     return [(condition.condition_id, None)]
 
@@ -225,6 +258,7 @@ class _ControlledAttempt:
     steps: list[LifecycleStep] = field(default_factory=list)
     # Why the later Attempts of the experiment are not to be made, when they are not.
     stop: _Stop | None = None
+    fatal_error: EvidenceError | None = None
 
     def make(
         self, make_attempt: MakeAttempt, ask_confidence: bool, *, prepares: bool, retry_of: str | None
@@ -258,7 +292,7 @@ class _ControlledAttempt:
                 operational_constraints=task.operational_constraints,
             )
             return
-        attempt, confidence_follow_up = make_attempt(task, context.attempt_id, retry_of)
+        attempt, confidence_follow_up, self.fatal_error = make_attempt(task, context.attempt_id, retry_of)
         self.observed, verify_error = _verify_condition(controls, context, self.steps)
         if attempt.execution_status is ExecutionStatus.COMPLETED and (verify_error or not self.observed.met):
             attempt = replace(
@@ -272,7 +306,15 @@ class _ControlledAttempt:
             )
         # After the condition is verified, so that the agent is not asked about an Attempt whose
         # condition was not met. Before clean-up, so that the agent is asked in the state the Attempt left.
-        self.attempt = confidence_follow_up(attempt)
+        if (
+            ask_confidence
+            and self.fatal_error is None
+            and context.condition_role is ConditionRole.VARIATION
+            and attempt.execution_status is ExecutionStatus.COMPLETED
+        ):
+            self.attempt = replace(attempt, confidence=ConfidenceUnavailable(reason=VARIATION_NOT_SCORED))
+        else:
+            self.attempt = confidence_follow_up(attempt)
 
     def clean_up(self) -> None:
         cleanup_error = _invoke_control(
@@ -282,12 +324,6 @@ class _ControlledAttempt:
             self.stop = _Stop(
                 f"clean_up failed after Attempt {self.context.attempt_id!r}: {cleanup_error}", unrestored=True
             )
-            if self.attempt.execution_status is ExecutionStatus.COMPLETED:
-                self.attempt = replace(
-                    self.attempt,
-                    execution_status=ExecutionStatus.CLEANUP_FAILED,
-                    execution_error=f"clean_up failed: {cleanup_error}",
-                )
 
     def recorded(self, *, retried: bool) -> Attempt:
         """The Attempt as it is kept in the evidence. `retried` says that it is made again."""

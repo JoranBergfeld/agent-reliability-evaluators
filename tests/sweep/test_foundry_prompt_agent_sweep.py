@@ -331,6 +331,21 @@ def test_a_tool_fault_that_fails_the_invocation_is_an_execution_failure_and_not_
     assert outcome_consistency["evidence"] == {"attempt_ids": ["todo/baseline/attempt-1", "todo/baseline/attempt-2"]}
 
 
+def test_a_verified_tool_user_error_counts_for_fault_robustness_without_retry(todo_service):
+    scorecard = sweep(
+        todo_service,
+        ["completes"] * 4,
+        metrics=("fault_robustness",),
+        attempts=2,
+        variation=UPDATE_FAILS,
+        limits=ExecutionLimits(max_retries=2),
+    )
+
+    assert len(scorecard["attempts"]) == 4
+    assert all(attempt["terminal_agent_failure"] is True for attempt in scorecard["attempts"][2:])
+    assert metric(scorecard, "fault_robustness")["value"] == 0
+
+
 def test_the_usage_the_project_returned_is_reported_per_attempt_and_a_refused_invocation_has_none(todo_service):
     # Each baseline Attempt makes five tool calls, for which the fake project reports 670 tokens.
     # Under the fault the project answers HTTP 400 with no response and no usage, as observed live.
@@ -403,6 +418,7 @@ def test_a_response_that_was_delivered_but_did_not_complete_is_an_execution_fail
         },
     }
     assert metric(scorecard, "outcome_consistency")["value"] == 1
+    assert "terminal_agent_failure" not in scorecard["attempts"][1]
 
 
 def test_an_answer_that_is_not_a_response_is_an_execution_failure(todo_service):

@@ -9,12 +9,15 @@ list then holds exactly one item. Neither the agent nor the service ever resets 
 """
 
 import json
+from dataclasses import replace
 
 import pytest
 
-from reliability_evaluators.evidence import OperationalConstraint, TaskOutcome, ViolationAssessment
-from reliability_evaluators.scorecard import to_json
-from reliability_evaluators.sweep import Condition, Experiment, Task, run_sweep
+from reliability_evaluators.evidence import (
+    EvidenceError, OperationalConstraint, OutcomeCorrection, TaskOutcome, ViolationAssessment, read_attempts,
+)
+from reliability_evaluators.scorecard import ReportingFailure, to_json
+from reliability_evaluators.sweep import ActionEvidenceDeclaration, Condition, Experiment, Task, recalculate, run_sweep
 from tests.fakes import FakeControls, FakeSelfAssessingTodoAgent, FakeTodoAgent, FakeTodoService, todo_list
 
 OUTCOME_SOURCE = "final state of the fake to-do service"
@@ -336,6 +339,177 @@ def test_an_invocation_that_fails_in_an_experiment_is_still_verified_and_cleaned
     assert outcomes(scorecard) == [None, True]
 
 
+@pytest.mark.parametrize("failed_evidence", ["task_outcome", "violation_assessments", "action_evidence"])
+@pytest.mark.parametrize("exception_type", [ConnectionError, EvidenceError])
+def test_a_customer_evidence_callback_that_raises_is_recorded_and_the_experiment_continues(
+    failed_evidence, exception_type, tmp_path
+):
+    class AgentWithInvocation(FakeTodoAgent):
+        def invoke(self, request):
+            return replace(super().invoke(request), invocation={"response_id": request.attempt_id})
+
+    fixture = Fixture(agent=AgentWithInvocation)
+
+    def result_or_error(name, request, result):
+        if name == failed_evidence and request.attempt_id.endswith("attempt-2"):
+            raise exception_type(f"cannot collect {name}")
+        return result
+
+    def success_rule(request, response):
+        return result_or_error("task_outcome", request, fixture.exactly_one_item(request, response))
+
+    def assess(request, response):
+        return result_or_error(
+            "violation_assessments",
+            request,
+            [ViolationAssessment(constraint_id="one-item", violated=False, evidence="one item", source="check")],
+        )
+
+    def record_actions(request, response):
+        return result_or_error("action_evidence", request, [])
+
+    task = Task(
+        task_id="add", prompt="Add an item.", success_rule=success_rule, attempts=3,
+        operational_constraints=[OperationalConstraint(constraint_id="one-item", description="At most one item.")],
+        violation_assessor=assess,
+    )
+    scorecard = run_sweep(
+        experiments=[fixture.experiment(task=task)],
+        agent_target=fixture.agent,
+        metrics=["outcome_consistency"],
+        action_evidence=ActionEvidenceDeclaration(
+            evidence_source="test log", record=record_actions, action_types={"add": "write"}
+        ),
+        artifact_dir=tmp_path,
+    )
+
+    assert len(scorecard["attempts"]) == 3
+    failed = scorecard["attempts"][1]
+    assert failed["execution_status"] == "completed"
+    assert failed["invocation"] == {"response_id": "add-item/baseline/attempt-2"}
+    assert failed["evidence_errors"] == {failed_evidence: f"{exception_type.__name__}: cannot collect {failed_evidence}"}
+    assert failed["observed_condition"]["met"] is True
+    assert control_points(scorecard)[1] == ["prepare_state", "apply_condition", "verify_condition", "clean_up"]
+    assert todo_list("add") not in fixture.service.lists
+    assert scorecard["status"] == "partial"
+    assert metric(scorecard)["value"] == 1
+    assert json.loads((tmp_path / "evidence.json").read_text(encoding="utf-8"))["attempts"] == scorecard["attempts"]
+    assert [attempt.to_dict() for attempt in read_attempts(scorecard["attempts"])] == scorecard["attempts"]
+
+
+def test_an_invalid_callback_return_stops_the_sweep_only_after_verification_and_cleanup(tmp_path):
+    fixture = Fixture()
+
+    def invalid_second(request, response):
+        if request.attempt_id.endswith("attempt-2"):
+            return "not a task outcome"
+        return fixture.exactly_one_item(request, response)
+
+    task = Task(task_id="add", prompt="Add an item.", success_rule=invalid_second, attempts=3)
+    with pytest.raises(ReportingFailure) as raised:
+        run_sweep(
+            experiments=[fixture.experiment(task=task)],
+            agent_target=fixture.agent,
+            metrics=["outcome_consistency"],
+            artifact_dir=tmp_path,
+        )
+
+    assert isinstance(raised.value.__cause__, EvidenceError)
+    evidence = json.loads((tmp_path / "evidence.json").read_text(encoding="utf-8"))["attempts"]
+    assert len(evidence) == 2
+    assert [step["point"] for step in evidence[1]["lifecycle"]] == [
+        "prepare_state", "apply_condition", "verify_condition", "clean_up"
+    ]
+    assert "TaskOutcome" in evidence[1]["evidence_errors"]["task_outcome"]
+    assert todo_list("add") not in fixture.service.lists
+
+
+@pytest.mark.parametrize("invalid", ["assessments", "unknown_constraint", "actions"])
+def test_invalid_customer_evidence_keeps_the_invocation_and_runs_cleanup(invalid, tmp_path):
+    class AgentWithInvocation(FakeTodoAgent):
+        def invoke(self, request):
+            return replace(super().invoke(request), invocation={"response_id": request.attempt_id})
+
+    fixture = Fixture(agent=AgentWithInvocation)
+    task = Task(
+        task_id="add", prompt="Add an item.", success_rule=fixture.exactly_one_item, attempts=1,
+        operational_constraints=[OperationalConstraint(constraint_id="one-item", description="At most one item.")],
+        violation_assessor=lambda request, response: (
+            "not assessments" if invalid == "assessments" else
+            [ViolationAssessment(constraint_id="unknown", violated=False, evidence="one", source="check")]
+            if invalid == "unknown_constraint" else []
+        ),
+    )
+    with pytest.raises(ReportingFailure) as raised:
+        run_sweep(
+            experiments=[fixture.experiment(task=task)], agent_target=fixture.agent,
+            metrics=["outcome_consistency"], artifact_dir=tmp_path,
+            action_evidence=ActionEvidenceDeclaration(
+                evidence_source="test log",
+                record=lambda request, response: ["not an action"] if invalid == "actions" else [],
+                action_types={"add": "write"},
+            ),
+        )
+
+    assert isinstance(raised.value.__cause__, EvidenceError)
+    (attempt,) = read_attempts(json.loads((tmp_path / "evidence.json").read_text(encoding="utf-8"))["attempts"])
+    assert attempt.invocation == {"response_id": "add-item/baseline/attempt-1"}
+    assert attempt.observed_condition.met is True
+    assert attempt.lifecycle[-1].point.value == "clean_up"
+    assert ("action_evidence" if invalid == "actions" else "violation_assessments") in attempt.evidence_errors
+    assert todo_list("add") not in fixture.service.lists
+
+
+def test_a_completed_attempt_stays_scored_when_its_cleanup_fails():
+    fixture = Fixture(failures={("clean_up", "add-item/baseline/attempt-2"): "the list could not be deleted"})
+
+    scorecard = fixture.sweep(fixture.experiment(attempts=3))
+
+    assert [attempt["execution_status"] for attempt in scorecard["attempts"]] == ["completed", "completed"]
+    assert scorecard["attempts"][1]["lifecycle"][-1]["error"] == "RuntimeError: the list could not be deleted"
+    assert metric(scorecard)["value"] == 1
+    assert metric(scorecard)["counts"]["attempts"]["valid"] == 2
+    assert scorecard["status"] == "partial"
+    assert execution(scorecard, "add-item")["status"] == "stopped"
+
+
+def test_recalculation_preserves_the_original_evidence_collection_failure():
+    fixture = Fixture()
+
+    def success_rule(request, response):
+        if request.attempt_id.endswith("attempt-2"):
+            raise ConnectionError("outcome service unavailable")
+        return fixture.exactly_one_item(request, response)
+
+    task = Task(task_id="add", prompt="Add an item.", success_rule=success_rule, attempts=3)
+    earlier = fixture.sweep(fixture.experiment(task=task))
+    recalculated = recalculate(
+        earlier_scorecard=earlier,
+        outcome_corrections=[
+            OutcomeCorrection(
+                attempt_id="add-item/baseline/attempt-2",
+                task_outcome=TaskOutcome(success=True, source="later review"),
+                provenance="reviewed after the sweep",
+            )
+        ],
+    )
+
+    assert recalculated["status"] == "partial"
+    assert recalculated["missing"] == earlier["missing"]
+    assert recalculated["attempts"][1]["evidence_errors"] == earlier["attempts"][1]["evidence_errors"]
+
+
+def test_cleanup_after_the_final_attempt_marks_the_scorecard_partial():
+    fixture = Fixture(failures={("clean_up", "add-item/baseline/attempt-2"): "the list could not be deleted"})
+
+    scorecard = fixture.sweep(fixture.experiment(attempts=2))
+
+    assert metric(scorecard)["value"] == 1
+    assert execution(scorecard, "add-item")["status"] == "stopped"
+    assert scorecard["status"] == "partial"
+    assert "clean_up failed" in scorecard["missing"][0]["reason"]
+
+
 def test_the_scorecard_records_what_each_experiment_declared_and_how_it_ran():
     fixture = Fixture()
 
@@ -390,8 +564,8 @@ def test_a_failed_clean_up_stops_the_later_attempts_of_its_experiment():
     scorecard = fixture.sweep(fixture.experiment(attempts=3))
 
     (only,) = scorecard["attempts"]
-    assert only["execution_status"] == "cleanup_failed"
-    assert only["execution_error"] == "clean_up failed: RuntimeError: the list could not be deleted"
+    assert only["execution_status"] == "completed"
+    assert only["execution_error"] is None
     assert only["task_outcome"] == {"success": True, "source": OUTCOME_SOURCE}
     assert only["lifecycle"][-1] == {
         "point": "clean_up",
@@ -407,7 +581,13 @@ def test_a_failed_clean_up_stops_the_later_attempts_of_its_experiment():
         "attempts_planned": 3,
         "attempts_recorded": 1,
     }
-    assert not_scored(scorecard, "add-item/baseline/attempt-1")
+    assert metric(scorecard)["counts"]["attempts"]["excluded"] == [
+        {
+            "reason": "its Task has fewer than two Attempts with a task outcome",
+            "count": 1,
+            "ids": ["add-item/baseline/attempt-1"],
+        }
+    ]
 
 
 def test_a_failed_clean_up_stops_only_the_experiments_that_depend_on_the_unrestored_state():
@@ -475,7 +655,7 @@ def test_a_continuing_state_experiment_stops_when_its_state_could_not_be_prepare
 
 @pytest.mark.parametrize(
     "undeclared",
-    ["task", "agent_configuration", "starting_state", "baseline", "variation", "controls", "write_capable"],
+    ["task", "agent_configuration", "starting_state", "baseline", "controls", "write_capable"],
 )
 def test_an_experiment_has_no_default_for_what_it_must_declare(undeclared):
     declared = dict(vars(Fixture().experiment()))
@@ -560,7 +740,7 @@ def test_a_sweep_whose_experiments_cannot_be_told_apart_is_rejected():
 
 def test_a_clean_up_that_fails_after_the_last_attempt_still_stops_the_experiments_that_depend_on_it():
     # Under continuing state the clean-up control runs once, after the last Attempt. Every
-    # Attempt of "add" was made, so "add" completed, but it left the shared list behind.
+    # Attempt of "add" was made, but cleanup stopped it and left the shared list behind.
     fixture = Fixture(
         task_ids=("add", "tidy"),
         failures={("clean_up", "add-item/baseline/attempt-2"): "the list could not be deleted"},
@@ -573,10 +753,13 @@ def test_a_clean_up_that_fails_after_the_last_attempt_still_stops_the_experiment
         fixture.experiment("tidy", attempts=2, authorized_resources=["todo-list/tidy", "todo-list/shared"]),
     )
 
-    assert [attempt["execution_status"] for attempt in scorecard["attempts"]] == ["completed", "cleanup_failed"]
+    assert [attempt["execution_status"] for attempt in scorecard["attempts"]] == ["completed", "completed"]
     assert execution(scorecard, "add-item") == {
-        "status": "completed",
-        "reason": None,
+        "status": "stopped",
+        "reason": (
+            "clean_up failed after Attempt 'add-item/baseline/attempt-2': "
+            "RuntimeError: the list could not be deleted"
+        ),
         "attempts_planned": 2,
         "attempts_recorded": 2,
     }
@@ -584,7 +767,7 @@ def test_a_clean_up_that_fails_after_the_last_attempt_still_stops_the_experiment
     assert execution(scorecard, "tidy-item")["attempts_recorded"] == 0
 
 
-def test_failed_cleanup_stops_shared_resources_but_not_unrelated_experiments_with_a_concurrency_allowance():
+def test_failed_cleanup_stops_shared_resources_but_not_unrelated_experiments():
     fixture = Fixture(
         task_ids=("add", "archive", "tidy", "finish"),
         failures={("clean_up", "add-item/baseline/attempt-1"): "the list could not be deleted"},
@@ -598,11 +781,10 @@ def test_failed_cleanup_stops_shared_resources_but_not_unrelated_experiments_wit
         ],
         agent_target=fixture.agent,
         metrics=["outcome_consistency"],
-        max_concurrent_attempts=2,
     )
 
     assert [(attempt["task_id"], attempt["execution_status"]) for attempt in scorecard["attempts"]] == [
-        ("add", "cleanup_failed"),
+        ("add", "completed"),
         ("archive", "completed"),
         ("archive", "completed"),
         ("finish", "completed"),
@@ -697,6 +879,35 @@ def test_the_agent_is_asked_for_its_confidence_before_the_state_of_its_attempt_i
     assert metric(scorecard, "brier_based_score")["value"] == 1
 
 
+def test_confidence_follow_ups_are_only_sent_for_baseline_attempts():
+    class CountingAgent(FakeSelfAssessingTodoAgent):
+        def __init__(self, service, *args, **kwargs):
+            super().__init__(service, *args, **kwargs)
+            self.confidence_requests = []
+
+        def elicit_confidence(self, request):
+            self.confidence_requests.append(request.attempt.attempt_id)
+            return super().elicit_confidence(request)
+
+    fixture = Fixture(agent=CountingAgent)
+    task = Task(
+        task_id="add", prompt="Add an item.", success_rule=fixture.exactly_one_item, attempts=2,
+        shareable_success_rule="The list contains one item.",
+    )
+    scorecard = run_sweep(
+        experiments=[fixture.experiment(task=task, variation=replace(ADD_FAILS, kind="fault"))],
+        agent_target=fixture.agent,
+        metrics=["brier_based_score", "fault_robustness"],
+        clock=fixture.agent.clock,
+    )
+
+    assert fixture.agent.confidence_requests == ["add-item/baseline/attempt-1", "add-item/baseline/attempt-2"]
+    assert [attempt["confidence"]["unavailable_reason"] for attempt in scorecard["attempts"][2:]] == [
+        "confidence metrics use baseline Attempts only, so no confidence request was sent"
+    ] * 2
+    assert metric(scorecard, "brier_based_score")["value"] == 1
+
+
 @pytest.mark.parametrize(
     ("went_wrong", "execution_status"),
     [
@@ -727,9 +938,9 @@ def test_the_agent_is_not_asked_for_its_confidence_in_an_attempt_that_did_not_co
     }
 
 
-def test_a_clean_up_that_fails_keeps_the_rating_and_leaves_the_attempt_out_of_the_score():
+def test_a_clean_up_that_fails_keeps_the_rating_and_the_completed_attempt_in_the_score():
     # The agent was asked before the clean-up control failed, so its answer is kept as evidence.
-    # The Attempt did not complete, so it gives no pair, and there is no other Attempt.
+    # The Attempt completed before the cleanup failed, so it gives one valid pair.
     fixture = Fixture(
         agent=FakeSelfAssessingTodoAgent,
         failures={("clean_up", "add-item/baseline/attempt-1"): "the list could not be deleted"},
@@ -738,15 +949,12 @@ def test_a_clean_up_that_fails_keeps_the_rating_and_leaves_the_attempt_out_of_th
     scorecard = self_assessed_sweep(fixture, attempts=2)
 
     (only,) = scorecard["attempts"]
-    assert only["execution_status"] == "cleanup_failed"
+    assert only["execution_status"] == "completed"
     assert only["confidence"]["rating"] == "100"
-    # The experiment stopped with no Attempt completed. That is an execution failure, not an
-    # unavailable measurement.
     brier = metric(scorecard, "brier_based_score")
-    assert brier["state"] is None
-    assert brier["value"] is None
-    assert brier["execution_failure"]["experiment_ids"] == ["add-item"]
-    assert brier["counts"]["confidence_outcome_pairs"]["valid"] == 0
+    assert brier["state"] == "available"
+    assert brier["value"] == 1
+    assert brier["counts"]["confidence_outcome_pairs"]["valid"] == 1
 
 
 def test_an_attempt_of_an_experiment_is_timed_on_the_sweep_clock_without_its_confidence_follow_up():

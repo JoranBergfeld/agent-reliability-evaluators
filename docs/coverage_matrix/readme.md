@@ -12,7 +12,7 @@ The twelve Evaluators can be combined with two agent types, two entry points and
 | Live check | [`tests/live/test_full_matrix_live.py`](../../tests/live/test_full_matrix_live.py), declared in [`tests/full_matrix/`](../../tests/full_matrix/) |
 | Verified on | 2026-11-27 (UTC), Sweden Central, `gpt-4.1-mini` (`2025-04-14`). Interfaces and versions: [environment](#environment-and-resources) |
 | Result | **72 worked, 16 unsupported, 8 unverified, 0 failed**: [the matrix](#the-matrix), [what the offering claims](#what-the-offering-claims) |
-| Since then | The source changed after a review, and the matrix was **not** run again. Eight live checks were, on 2026-11-28: [after the review](#after-the-review-what-was-run-again) |
+| Since then | The source changed after reviews, and the matrix was **not** run again. Eight live checks were, on 2026-11-28: [after the review](#after-the-review-what-was-run-again) |
 
 ## Declared before execution
 
@@ -351,6 +351,7 @@ Dated notes, as the declaration asks. The declaration itself is as it was commit
 - **2026-11-27, the source the runs were made with.** The first run was made with the source at commit `7fa8d73`. Before the second, the token usage verification ([#52](https://github.com/JoranBergfeld/agent-reliability-evaluators/issues/52)) was merged into this work, and the cloud evaluation target was changed for the follow-up. The other three runs and the supplements were made with the source as it is after both, which did not change again. For the prompt agent target, the difference between the two is one recorded field, the source of a usage count.
 - **2026-11-27, the code of the check.** The reference and the rules by which a cell gets its status are as they were when the declaration was committed. What changed afterwards: a run reads the commit of the source before its first Attempt and not after its last, the check learned to make a supplement, which chooses other Tasks and two metrics, and a record now loses every path that names a subscription, where it lost the subscription identifier before.
 - **2026-11-27, a case the table of statuses does not spell out.** A cell that is declared unsupported, and whose measurement is unavailable for another reason than the declared one, is recorded as unverified and not as unsupported. The check did so from the start. No cell was in that case.
+- **After the recorded runs, terminal agent-run failures.** Fault robustness now counts a positively identified terminal agent-run failure under a verified fault as unsuccessful without inventing a task outcome. The current matrix reference reflects that rule, but the live matrix was not rerun. The earlier statuses and values above remain the historical observations.
 
 ## After the review: what was run again
 

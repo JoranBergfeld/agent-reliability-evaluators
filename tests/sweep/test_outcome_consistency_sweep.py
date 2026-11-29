@@ -273,8 +273,19 @@ def test_a_task_success_rule_that_returns_no_sourced_task_outcome_is_rejected(re
 def test_a_task_success_rule_that_decides_a_fractional_outcome_is_rejected():
     tasks = [one_task(success_rule=lambda attempt, response: TaskOutcome(success=0.5, source=SOURCE))]
 
-    with pytest.raises(EvidenceError, match="binary"):
-        run_sweep(experiments=fake_baseline_experiments(tasks), agent_target=FakeAgentTarget({"close": ["success"] * 2}), metrics=["outcome_consistency"])
+    scorecard = run_sweep(
+        experiments=fake_baseline_experiments(tasks),
+        agent_target=FakeAgentTarget({"close": ["success"] * 2}),
+        metrics=["outcome_consistency"],
+    )
+
+    assert scorecard["status"] == "partial"
+    for attempt in scorecard["attempts"]:
+        assert attempt["execution_status"] == "completed"
+        assert attempt["task_outcome"] is None
+        assert "EvidenceError" in attempt["evidence_errors"]["task_outcome"]
+        assert "binary" in attempt["evidence_errors"]["task_outcome"]
+    assert metric(scorecard)["state"] == "unavailable"
 
 
 @pytest.mark.parametrize(

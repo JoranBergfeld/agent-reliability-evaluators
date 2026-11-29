@@ -571,7 +571,7 @@ def test_an_experiment_is_run_again_for_the_evaluator_that_needs_something_else(
 
 def test_an_experiment_is_not_run_again_on_state_that_its_first_run_did_not_restore():
     # The clean-up after the last of the first three Attempts fails, so the list is not restored.
-    #   Distributional rests on the two Attempts that completed, which make the same call: 1.
+    #   Distributional rests on all three completed Attempts, which make the same call: 1.
     #   The Attempts for sequential would start from that list, so none of them is made.
     controlled = Controlled(failures={("clean_up", "add-item/baseline/attempt-3"): "the list could not be deleted"})
 
@@ -588,7 +588,7 @@ def test_an_experiment_is_not_run_again_on_state_that_its_first_run_did_not_rest
     assert [(attempt["attempt_id"], attempt["execution_status"]) for attempt in scorecard["attempts"]] == [
         ("add-item/baseline/attempt-1", "completed"),
         ("add-item/baseline/attempt-2", "completed"),
-        ("add-item/baseline/attempt-3", "cleanup_failed"),
+        ("add-item/baseline/attempt-3", "completed"),
     ]
     again = scorecard["experiments"][1]
     assert again["experiment_id"] == "add-item/set-2"

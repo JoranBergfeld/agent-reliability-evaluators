@@ -119,6 +119,7 @@ class FoundryHostedAgentTarget:
             raise InvocationFailed(
                 f"the hosted agent endpoint answered HTTP {answer.status}: {answer.text[:SHOWN_BODY]}",
                 invocation=_invocation(answer, {}, composed),
+                terminal_agent_failure=answer.status == 400 and is_tool_user_error(error_of_an_answer(answer)),
             )
         response = answer.json
         if not isinstance(response, dict):
@@ -130,7 +131,9 @@ class FoundryHostedAgentTarget:
         invocation = _invocation(answer, response, composed)
         failure = _failure_of(response)
         if failure is not None:
-            raise InvocationFailed(failure, invocation=invocation)
+            raise InvocationFailed(
+                failure, invocation=invocation, terminal_agent_failure=is_terminal_response_failure(response)
+            )
         return AgentResponse(
             output=output_text(response),
             resource_measurements=measured_of_an_attempt(elapsed, invocation["tool_calls"]),
@@ -258,6 +261,23 @@ def error_of_an_answer(answer: Answer) -> Any:
     """The error an answer without a response object carries: its `error`, or its body as it is."""
     body = answer.json
     return body["error"] if isinstance(body, dict) and "error" in body else answer.text[:SHOWN_BODY]
+
+
+def is_tool_user_error(error: Any) -> bool:
+    return isinstance(error, dict) and error.get("code") == "tool_user_error"
+
+
+def is_terminal_response_failure(response: dict[str, Any]) -> bool:
+    error = response.get("error")
+    if is_tool_user_error(error):
+        return True
+    details = response.get("incomplete_details")
+    return (
+        response.get("status") == "incomplete"
+        and error is None
+        and isinstance(details, dict)
+        and details.get("reason") == "max_output_tokens"
+    )
 
 
 def measured_of_an_attempt(

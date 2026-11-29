@@ -1043,7 +1043,10 @@ def test_an_experiment_of_which_no_attempt_was_made_is_still_a_task_of_the_recal
         "total": 3,
         "valid": 1,
         "missing": [],
-        "excluded": [{"reason": "no valid Attempt under either condition", "count": 2, "ids": ["tidy", "archive"]}],
+        "excluded": [
+            {"reason": "no valid Attempt under the fault variation", "count": 1, "ids": ["tidy"]},
+            {"reason": "no valid Attempt under either condition", "count": 1, "ids": ["archive"]},
+        ],
     }
     assert metric(earlier, "fault_robustness")["counts"]["tasks"] == three_tasks_of_which_one_is_compared
 
@@ -1066,6 +1069,14 @@ def test_an_experiment_of_which_no_attempt_was_made_is_still_a_task_of_the_recal
             changed(lambda scorecard: scorecard["experiments"][0]["variation"].pop("kind")),
             "the Evaluator of 'fault_robustness' used Attempt 'add-item/baseline/attempt-1', which was not made "
             "in an experiment whose variation is of the kind 'fault'",
+        ),
+        (
+            changed(lambda scorecard: scorecard["experiments"][0].update({"variations": []})),
+            "an experiment is recorded as an object with its experiment_id, its task_id and its variation",
+        ),
+        (
+            changed(lambda scorecard: scorecard["experiments"][0].update({"variations": [{"kind": "fault"}]})),
+            "an experiment is recorded as an object with its experiment_id, its task_id and its variation",
         ),
     ],
 )

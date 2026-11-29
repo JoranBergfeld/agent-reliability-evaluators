@@ -337,8 +337,7 @@ def test_an_experiment_its_conditions_and_the_confidence_evidence_are_shown_as_t
     )
     # Baseline: the agent sees its one item and answers 100 twice, and both Attempts succeed. The pairs
     # are (1, success) twice, so the squared errors are 0 and the Brier-based score is 1 - 0 = 1.
-    # Variation: the first Attempt adds nothing and the agent answers 0. The second did not meet its
-    # condition, so the agent is not asked. Attempts under the variation give no pair.
+    # Variation Attempts are not used by confidence metrics, so neither is asked for a rating.
     scorecard = run_sweep(
         experiments=[experiment],
         agent_target=agent,
@@ -391,9 +390,12 @@ def test_an_experiment_its_conditions_and_the_confidence_evidence_are_shown_as_t
     assert shown_attempts == [
         ("add-item/baseline/attempt-1", "completed", "baseline", "true", "0", "100", "1.0"),
         ("add-item/baseline/attempt-2", "completed", "baseline", "true", "0", "100", "1.0"),
-        ("add-item/add-fails/attempt-1", "completed", "variation", "true", "1", "0", "0.0"),
+        ("add-item/add-fails/attempt-1", "completed", "variation", "true", "1", "\N{EM DASH}", "\N{EM DASH}"),
         (misapplied, "condition_not_met", "variation", "false", "0", "\N{EM DASH}", "\N{EM DASH}"),
     ]
+    assert report.value("/attempts/2/confidence/unavailable_reason") == (
+        "confidence metrics use baseline Attempts only, so no confidence request was sent"
+    )
     assert report.value("/attempts/3/confidence/unavailable_reason") == (
         "the Attempt did not complete, so no confidence request was sent"
     )

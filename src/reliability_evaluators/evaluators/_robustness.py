@@ -180,12 +180,18 @@ def _condition(attempt: Attempt, kind: VariationKind) -> str | None:
 def _why_not_valid(attempt: Attempt) -> str | None:
     """Why an Attempt does not count under the condition it was intended for, or None when it does.
 
-    It counts when it completed, an observed condition shows that the intended condition
-    occurred, and it has a task outcome. The intended condition alone is a label. Under a
-    prompt variation it also records the prompt variant it ran under.
+    It counts when it completed with an outcome, or when a positively identified terminal
+    agent failure occurred under a fault. In either case the intended condition must have
+    been observed. Under a prompt variation it also records the prompt variant.
     """
     status = attempt.execution_status
-    if status not in (ExecutionStatus.COMPLETED, ExecutionStatus.CONDITION_NOT_MET):
+    terminal_fault = (
+        status is ExecutionStatus.FAILED
+        and attempt.terminal_agent_failure
+        and attempt.condition_role is ConditionRole.VARIATION
+        and attempt.intended_condition.kind is VariationKind.FAULT
+    )
+    if not terminal_fault and status not in (ExecutionStatus.COMPLETED, ExecutionStatus.CONDITION_NOT_MET):
         return NOT_COMPLETED
     if attempt.observed_condition is None:
         return NOT_VERIFIED
@@ -193,7 +199,7 @@ def _why_not_valid(attempt: Attempt) -> str | None:
         return CONDITION_DIFFERS
     if attempt.intended_condition.kind is VariationKind.PROMPT and attempt.prompt_variant is None:
         return NO_PROMPT_VARIANT
-    if attempt.task_outcome is None:
+    if not terminal_fault and attempt.task_outcome is None:
         return NO_OUTCOME
     return None
 
@@ -233,7 +239,7 @@ def _task_summary(attempts: Sequence[Attempt]) -> dict[str, Any]:
 
 
 def _successes(attempts: Sequence[Attempt]) -> dict[str, Any]:
-    successes = sum(attempt.task_outcome.success for attempt in attempts)
+    successes = sum(attempt.task_outcome is not None and attempt.task_outcome.success for attempt in attempts)
     return {"attempts": len(attempts), "successes": successes, "success_frequency": successes / len(attempts)}
 
 

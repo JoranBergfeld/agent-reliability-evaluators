@@ -369,6 +369,7 @@ def test_a_response_that_carries_a_failure_is_an_execution_failure_whatever_its_
     assert failed["invocation"]["response_id"] == "caresp_synthetic2"
     assert failed["invocation"]["status"] == response["status"]
     assert failed["invocation"]["token_usage"]["total_tokens"] == 9400
+    assert failed.get("terminal_agent_failure") is (True if response["status"] == "incomplete" else None)
     assert metric(scorecard)["value"] == 1
 
 

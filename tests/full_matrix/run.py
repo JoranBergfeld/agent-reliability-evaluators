@@ -50,11 +50,6 @@ def declared_unsupported(metric_id: str, agent_kind: str, follow_up_supported: b
             "why": "the agent target declares that it does not support an isolated confidence follow-up",
             "reason": "no valid confidence/outcome pair",
         }
-    if metric_id == "fault_robustness" and agent_kind == "prompt":
-        return {
-            "why": "a tool that answers with an HTTP error fails the whole invocation of a prompt agent",
-            "reason": "no valid Attempt under the fault variation",
-        }
     return None
 
 
@@ -249,6 +244,7 @@ def _attempt_record(fact, made: dict, recorded: dict | None) -> dict:
         "witnessed": {
             "invocation_returned": invocation["returned"],
             "invocation_raised": invocation.get("raised"),
+            "terminal_agent_failure": fact.terminal_agent_failure,
             "condition_observed": fact.condition_observed,
             "service_events": [
                 [event["tool"], event["todo_id"], event["status"]]
@@ -267,6 +263,7 @@ def _attempt_record(fact, made: dict, recorded: dict | None) -> dict:
         "scorecard": {
             "execution_status": recorded.get("execution_status"),
             "execution_error": recorded.get("execution_error"),
+            "terminal_agent_failure": recorded.get("terminal_agent_failure", False),
             "task_outcome": (recorded.get("task_outcome") or {}).get("success"),
             "confidence": {
                 name: (recorded.get("confidence") or {}).get(name) for name in ("rating", "unavailable_reason")

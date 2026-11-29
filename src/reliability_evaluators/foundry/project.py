@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import time
+from email.utils import parsedate_to_datetime
 from typing import Any, Callable
 from urllib.parse import urlsplit
 
@@ -21,6 +22,8 @@ from .requests import Answer, BearerToken, NotAnswered, send
 # A token is asked for again after this long, well inside the hour it lasted when observed.
 TOKEN_REUSE_SECONDS = 300.0
 _LOOPBACK = ("127.0.0.1", "localhost", "::1")
+_RETRYABLE_READ_STATUSES = frozenset({429, 502, 503, 504})
+_MAX_RETRY_DELAY_SECONDS = 60.0
 
 
 class FoundryRequestError(Exception):
@@ -73,7 +76,9 @@ class FoundryProject:
         project does not answer, or answers with an error status.
 
         A request is repeated only when it cannot have had an effect: it provably was not
-        sent, or it only reads. One answered with HTTP 401 is sent once more, with a new token.
+        sent, or it only reads. Transient GET responses are retried up to five requests,
+        respecting Retry-After up to 60 seconds; a longer requested delay is not retried.
+        One answered with HTTP 401 is sent once more, with a new token.
         """
         try:
             return self._answered(method, path, body, headers)
@@ -137,13 +142,36 @@ class FoundryProject:
                 )
             except NotAnswered as unanswered:
                 # Repeated only when it cannot have had an effect: it was never sent, or it only reads.
-                if attempt == 5 or not (unanswered.never_sent or method == "GET"):
+                if attempt == 5 or not (unanswered.never_sent or method.upper() == "GET"):
                     raise FoundryRequestError(method, path, None, unanswered.described) from None
                 time.sleep(min(5.0 * 2 ** (attempt - 1), 60.0))
                 continue
             if not 200 <= answer.status < 300:
+                if method.upper() == "GET" and answer.status in _RETRYABLE_READ_STATUSES and attempt < 5:
+                    delay = _retry_delay(answer, attempt)
+                    if delay <= _MAX_RETRY_DELAY_SECONDS:
+                        time.sleep(delay)
+                        continue
                 raise FoundryRequestError(method, path, answer.status, answer.text)
             return json.loads(answer.text) if answer.text else None
+
+
+def _retry_delay(answer: Answer, attempt: int) -> float:
+    fallback = min(5.0 * 2 ** (attempt - 1), _MAX_RETRY_DELAY_SECONDS)
+    value = answer.header("retry-after")
+    if value is None:
+        return fallback
+    value = value.strip()
+    if value.isascii() and value.isdecimal():
+        digits = value.lstrip("0") or "0"
+        return float("inf") if len(digits) > 9 else float(int(digits))
+    try:
+        date = parsedate_to_datetime(value)
+        if date.tzinfo is not None:
+            return max(0.0, date.timestamp() - time.time())
+    except (TypeError, ValueError, OverflowError, OSError):
+        pass
+    return fallback
 
 
 def _may_be_sent_a_token(endpoint: str) -> bool:

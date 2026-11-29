@@ -9,6 +9,8 @@ Everything the agent is told is here word for word.
 
 from __future__ import annotations
 
+import ast
+import json
 import re
 from fractions import Fraction
 
@@ -314,7 +316,8 @@ class Witness:
     """Passes everything on to the agent target, unchanged, and keeps what the reference is given of it.
 
     `invocations` holds, by Attempt identity, whether the invocation returned or raised, and
-    what the target reported: its elapsed time and the names of the tool calls it exposed.
+    what the target reported: its elapsed time, the names of the tool calls it exposed and
+    any independently identifiable terminal agent-run failure.
     `answers` holds the agent's answer to each confidence request as text, or how the request failed.
     """
 
@@ -331,7 +334,11 @@ class Witness:
         try:
             response = self._target.invoke(request)
         except Exception as error:
-            self.invocations[request.attempt_id] = {"returned": False, "raised": f"{type(error).__name__}: {error}"}
+            self.invocations[request.attempt_id] = {
+                "returned": False,
+                "raised": f"{type(error).__name__}: {error}",
+                "terminal_agent_failure": observed_terminal_agent_failure(getattr(error, "invocation", None), str(error)),
+            }
             raise
         calls = (response.invocation or {}).get("tool_calls")
         self.invocations[request.attempt_id] = {
@@ -354,6 +361,38 @@ class Witness:
             raise
         self.answers[attempt_id] = {"answer": answer.output}
         return answer
+
+
+def observed_terminal_agent_failure(invocation, raised: str) -> bool:
+    """Identify known terminal failures from the platform's evidence, not the target's classification."""
+    if not isinstance(invocation, dict):
+        return False
+    error = invocation.get("error")
+    code = error.get("code") if isinstance(error, dict) else None
+    http_status = invocation.get("http_status")
+    if code == "tool_user_error":
+        return http_status == 400 or (http_status == 200 and invocation.get("status") is not None)
+    if http_status == 200 and invocation.get("status") == "incomplete" and error is None:
+        detail = raised.partition("ended with status 'incomplete': ")[2]
+        if not detail or len(detail) > 10000:
+            return False
+        try:
+            parsed = json.loads(detail)
+        except (ValueError, RecursionError, MemoryError):
+            return False
+        return isinstance(parsed, dict) and parsed.get("reason") == "max_output_tokens"
+    if invocation.get("run_status") != "completed" or code != "TARGET_INVOCATION_FAILED":
+        return False
+    message = error.get("message")
+    prefix = "(UserError) Error code: 400 - "
+    if not isinstance(message, str) or not message.startswith(prefix) or len(message) > 10000:
+        return False
+    try:
+        body = ast.literal_eval(message[len(prefix):])
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return False
+    nested = body.get("error") if isinstance(body, dict) else None
+    return isinstance(nested, dict) and nested.get("code") == "tool_user_error"
 
 
 def strict_success_of(evidence: dict) -> bool:
@@ -405,6 +444,7 @@ def witnessed(setup: MatrixSetup, witness: Witness) -> list[Fact]:
                 if returned
                 else None,
                 confidence_answer=witness.answers.get(attempt_id, {}).get("answer"),
+                terminal_agent_failure=invocation.get("terminal_agent_failure", False),
             )
         )
     return facts

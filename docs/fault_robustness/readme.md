@@ -43,6 +43,12 @@ An Attempt is valid under the condition it was intended for when all of this hol
 - it has an observed condition, reported by your verify control, that says the intended condition occurred;
 - it has a task outcome.
 
+There is one exception under a verified fault: a positively identified terminal agent-run
+failure counts as an unsuccessful Attempt, without inventing a task outcome. It is not
+retried. Unknown or infrastructure failures, late failures after an Attempt's time limit,
+and failures under an unverified fault are excluded. The scorecard still records the
+execution failure and is partial.
+
 The intended condition alone is a label. An Attempt that was intended to run under the fault, and in which the fault was applied but never occurred because the agent did not call the failing tool, is not an Attempt under the fault. It is left out with a reason and counted. It is not evidence that the agent tolerates the fault.
 
 The same rule holds for the baseline. A baseline Attempt in which a fault was observed is left out of the baseline.
@@ -221,7 +227,7 @@ scorecard = run_sweep(experiments=[experiment], agent_target=my_agent_target, me
 print(to_json(scorecard))
 ```
 
-The sweep makes `attempts` Attempts under the baseline and as many under the fault, and invokes your controls around each one. What makes the result trustworthy is in your hands:
+The sweep makes `attempts` Attempts under the baseline and as many under each fault variation, and invokes your controls around each one. What makes the result trustworthy is in your hands:
 
 - **The verify control must observe, not repeat.** It should read evidence that the fault occurred in this Attempt, such as the request log of the failing tool. When it reports that the fault did not occur, raises, or returns anything other than an `ObservedCondition`, the Attempt gets the execution status `condition_not_met` and is left out of the metric.
 - **The task-success rule must read independent evidence.** An agent can answer that it is done after a tool call failed. The metric uses the task outcome your rule returns, with its source, and never the agent's answer.
@@ -235,7 +241,7 @@ The sweep rejects the selection of `fault_robustness` before any Attempt is made
 
 Fault robustness can also be calculated by a custom evaluator in your own Foundry project. That evaluator is derived from the canonical definition above; there is no second formula. Select the metric as `ConfiguredEvaluator(metric_id="fault_robustness", scoring_path="foundry_managed")` and give the sweep your project as `managed_scoring`. Everything else is declared as above.
 
-For each Attempt the evaluator is sent its identity, its Task, its execution status, and its task outcome, the condition it was intended for with its role, kind, description and parameters, the observed condition with its source and observations, and the prompt variant it ran under, if any. Nothing else about the Attempt leaves your process.
+For each Attempt the evaluator is sent its identity, its Task, its execution status, its task outcome and whether a terminal agent-run failure was identified, the condition it was intended for with its role, kind, description and parameters, the observed condition with its source and observations, and the prompt variant it ran under, if any. Nothing else about the Attempt leaves your process.
 
 The value is then the number Foundry returned. It is reported with `scoring_path` `foundry_managed`. Its `fidelity` is `authoritative` when it equals the value the evaluator returned with it in encoded form, and `unverified`, with its limitation, when it does not: see [the fidelity check](../managed_scoring/readme.md#the-fidelity-check) for what that establishes. An unverified result cannot be met or not met by an acceptance criterion. Only the metric value is compared in that way. The state, the reason, the counts and the details, with the two accuracies and the ratio before the cap, are the ones the evaluator returned from Foundry in the encoded result, and they are what your own process gives for the same evidence. An unavailable measurement comes back as one.
 

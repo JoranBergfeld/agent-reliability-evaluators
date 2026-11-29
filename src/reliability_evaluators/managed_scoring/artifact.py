@@ -40,7 +40,7 @@ _VIOLATION_ASSESSMENTS = ("operational_constraints", "violation_assessments", *_
 MANAGED_ATTEMPT_EVIDENCE: dict[str, tuple[str, ...]] = {
     "outcome_consistency": ("task_outcome", *_INTENDED_CONDITION),
     "resource_consistency": ("resource_measurements", *_INTENDED_CONDITION),
-    "fault_robustness": _COMPARED_CONDITIONS,
+    "fault_robustness": (*_COMPARED_CONDITIONS, "terminal_agent_failure"),
     "environment_robustness": _COMPARED_CONDITIONS,
     "prompt_robustness": _COMPARED_CONDITIONS,
     "calibration": _CONFIDENCE_OUTCOME_PAIRS,

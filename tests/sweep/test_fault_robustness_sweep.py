@@ -10,13 +10,15 @@ item. The agent answers "Done." whatever happened.
 """
 
 import json
+from dataclasses import replace
 
 import pytest
 
 from reliability_evaluators.evaluators import outcome_consistency
-from reliability_evaluators.evidence import TaskOutcome, group_by_task, read_attempts
+from reliability_evaluators.agent_target import InvocationFailed
+from reliability_evaluators.evidence import OutcomeCorrection, TaskOutcome, group_by_task, read_attempts
 from reliability_evaluators.scorecard import AcceptanceCriterion, to_json
-from reliability_evaluators.sweep import Condition, Experiment, Task, run_sweep
+from reliability_evaluators.sweep import Condition, ExecutionLimits, Experiment, Task, recalculate, run_sweep
 from tests.fakes import FakeControls, FakeScriptedTodoAgent, FakeTodoService, todo_list
 
 OUTCOME_SOURCE = "final state of the fake to-do service"
@@ -139,6 +141,54 @@ def test_a_sweep_scores_fault_robustness_in_the_scorecard():
         ]
     }
     assert json.loads(to_json(scorecard)) == scorecard
+
+
+def test_a_verified_terminal_agent_failure_is_not_retried_and_counts_against_fault_robustness():
+    class CrashingAgent(FakeScriptedTodoAgent):
+        def invoke(self, request):
+            if "/add-fails/" in request.attempt_id and not request.attempt_id.endswith("attempt-4"):
+                self.invocations += 1
+                try:
+                    self._service.add(todo_list(request.task_id), "buy milk")
+                except ConnectionError:
+                    raise InvocationFailed(
+                        "agent run failed after its tool call",
+                        invocation={"response_id": request.attempt_id},
+                        terminal_agent_failure=True,
+                    ) from None
+            return super().invoke(request)
+
+    fixture = Fixture({"add-item/add-fails/attempt-4": "works around"})
+    fixture.agent = CrashingAgent(fixture.service, {"add-item/add-fails/attempt-4": "works around"})
+    experiment = fixture.experiment(attempts=4)
+    experiment = replace(experiment, task=replace(experiment.task, limits=ExecutionLimits(max_retries=2)))
+
+    scorecard = fixture.sweep(experiment)
+
+    assert fixture.agent.invocations == 8
+    assert [entry["execution_status"] for entry in scorecard["attempts"][4:]] == [
+        "failed", "failed", "failed", "completed",
+    ]
+    assert all(entry["terminal_agent_failure"] is True for entry in scorecard["attempts"][4:7])
+    assert scorecard["attempts"][4]["invocation"] == {"response_id": "add-item/add-fails/attempt-1"}
+    assert scorecard["attempts"][4]["observed_condition"]["met"] is True
+    assert scorecard["attempts"][4]["task_outcome"] is None
+    assert metric(scorecard)["value"] == 0.25
+    assert metric(scorecard)["counts"]["fault_attempts"]["valid"] == 4
+    assert scorecard["experiments"][0]["execution"]["retries"] == 0
+    assert [entry.to_dict() for entry in read_attempts(scorecard["attempts"])] == scorecard["attempts"]
+
+    recalculated = recalculate(
+        earlier_scorecard=scorecard,
+        outcome_corrections=[
+            OutcomeCorrection(
+                attempt_id="add-item/baseline/attempt-1",
+                task_outcome=TaskOutcome(success=False, source="review"),
+                provenance="later review",
+            )
+        ],
+    )
+    assert metric(recalculated)["value"] == pytest.approx(1 / 3)
 
 
 def test_task_outcomes_come_from_the_service_and_not_from_the_answer_of_the_agent():
@@ -442,7 +492,7 @@ def test_a_condition_cannot_declare_a_kind_of_variation_that_does_not_exist():
 
 def test_an_experiment_that_was_stopped_or_never_started_still_counts_as_a_task_of_the_comparison():
     # "add" could not clean up after its first Attempt, so its other three Attempts were not made.
-    # "tidy" may change the same list and was not started. Neither condition has a valid Attempt.
+    # Its completed baseline remains valid. "tidy" may change the same list and was not started.
     fixture = Fixture(
         task_ids=("add", "tidy"),
         failures={("clean_up", "add-item/baseline/attempt-1"): "the list could not be deleted"},
@@ -461,20 +511,24 @@ def test_an_experiment_that_was_stopped_or_never_started_still_counts_as_a_task_
     assert fault_robustness["value"] is None
     assert fault_robustness["execution_failure"]["experiment_ids"] == ["add-item", "tidy-item"]
     assert fault_robustness["execution_failure"]["reason"].endswith(
-        "no valid Attempt under the baseline and none under the fault variation"
+        "no valid Attempt under the fault variation"
     )
     assert fault_robustness["counts"]["tasks"] == {
         "total": 2,
         "valid": 0,
         "missing": [],
-        "excluded": [{"reason": "no valid Attempt under either condition", "count": 2, "ids": ["add", "tidy"]}],
+        "excluded": [
+            {"reason": "no valid Attempt under the fault variation", "count": 1, "ids": ["add"]},
+            {"reason": "no valid Attempt under either condition", "count": 1, "ids": ["tidy"]},
+        ],
     }
     assert fault_robustness["counts"]["baseline_attempts"] == {
         "total": 1,
         "valid": 0,
         "missing": [],
         "excluded": [
-            {"reason": "execution status is not completed", "count": 1, "ids": ["add-item/baseline/attempt-1"]}
+            {"reason": "its Task has no valid Attempt under the fault variation", "count": 1,
+             "ids": ["add-item/baseline/attempt-1"]}
         ],
     }
     assert fault_robustness["counts"]["fault_attempts"] == {"total": 0, "valid": 0, "missing": [], "excluded": []}

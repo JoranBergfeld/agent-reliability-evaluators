@@ -91,8 +91,7 @@ def run_sweep(
     or changes a resource an earlier experiment failed to restore is not started.
     Unrelated experiments, the read-only ones included, continue.
 
-    `max_concurrent_attempts` is retained as a recorded allowance for compatibility with
-    earlier task-only sweeps. It does not make experiments concurrent.
+    `max_concurrent_attempts` must be 1: concurrent experiment Attempts are not supported.
 
     Every Task has its own execution limits. A planned
     Attempt whose invocation failed or timed out is made again while it has retries left.
@@ -109,8 +108,8 @@ def run_sweep(
     conditions it is calculated from. The scorecard shows which Attempts each Evaluator used.
 
     A metric that compares one kind of variation with the baseline, such as fault
-    robustness, is calculated from the Attempts of the experiments whose variation declares
-    that kind, under both conditions. At least one experiment has to declare it. Every
+    robustness, is calculated from the Attempts of the experiments that declare that kind,
+    under the baseline and variations of that kind. At least one experiment has to declare it. Every
     other metric is calculated from Attempts under the baseline only.
 
     The sweep generates no variation. The customer's apply control puts a fault or another
@@ -123,8 +122,8 @@ def run_sweep(
     what action type each tool name is. The trajectory metrics need it, and it applies to
     every Evaluator that is not configured with its own.
 
-    When a metric uses confidence, each completed Attempt made for it is followed by one
-    separate confidence-only request through the agent target, before the next Attempt.
+    When a metric uses confidence, each completed baseline Attempt made for it is followed
+    by one separate confidence-only request through the agent target, before the next Attempt.
     In an experiment the request is sent after the condition is verified and before the
     clean-up control, and only when the condition was met.
 
@@ -160,7 +159,8 @@ def run_sweep(
     With `artifact_dir`, the attempt-level evidence, the scorecard, and the CI job summary
     and the human-readable report rendered from it are also written to that directory. The
     caller chooses it in the run or artifact context of the platform it runs on, and its
-    pipeline publishes the summary. The sweep then either delivers all four or raises
+    pipeline publishes the summary. Fully recorded Attempts are flushed to an unfinished
+    journal before the next Attempt. The sweep then either delivers all four or raises
     ReportingFailure: whatever stops it, a rejected declaration included, is raised as that,
     and the evidence collected until then is kept at the location.
     """
@@ -179,6 +179,7 @@ def run_sweep(
             cancellation=cancellation,
             clock=clock,
             managed_scoring=managed_scoring,
+            record_attempt=None if location is None else location.record_attempt,
         )
     except Exception as error:
         if location is None:
@@ -189,7 +190,7 @@ def run_sweep(
             evidence=[attempt.to_dict() for attempt in attempts],
         ) from error
     if location is not None:
-        location.deliver(scorecard)
+        location.deliver(scorecard, from_journal=True)
     return scorecard
 
 
@@ -206,6 +207,7 @@ def _sweep(
     cancellation: Callable[[], bool] | None,
     clock: Callable[[], float],
     managed_scoring: FoundryManagedScoring | None,
+    record_attempt: Callable[[Attempt], None] | None,
 ) -> dict[str, Any]:
     """Make the Attempts and score them. Each Attempt is added to `attempts` as it is made,
     so that `run_sweep` still has the evidence if this stops.
@@ -218,8 +220,8 @@ def _sweep(
     # Called for its check: a second criterion for one metric is rejected here, not after the Attempts.
     criteria_by_metric(acceptance_criteria)
     _require_prepared_variations(preparation_usage, experiments)
-    if type(max_concurrent_attempts) is not int or max_concurrent_attempts < 1:
-        raise ValueError(f"max_concurrent_attempts is a whole number, 1 or more, got {max_concurrent_attempts!r}")
+    if type(max_concurrent_attempts) is not int or max_concurrent_attempts != 1:
+        raise ValueError(f"max_concurrent_attempts must be 1; concurrent Attempts are not supported, got {max_concurrent_attempts!r}")
     cancelled = Cancellation(cancellation)
     managed = [evaluator.metric_id for evaluator in selected if evaluator.scoring_path is ScoringPath.FOUNDRY_MANAGED]
     _require_managed_scoring(managed, managed_scoring)
@@ -252,6 +254,7 @@ def _sweep(
             attempts,
             unrestored,
             set_number,
+            record_attempt,
         )
         made.append((attempts[first:], executions))
     # Each Evaluator with the evidence it is calculated from and where its Attempts were cut short.
@@ -346,7 +349,7 @@ def _require_prepared_variations(preparation_usage: Sequence[PreparationUsage], 
                     f"the preparation {preparation.preparation_id!r} names the experiment {experiment_id!r}, "
                     "which is not declared"
                 )
-            if declared[experiment_id].variation is None:
+            if not declared[experiment_id].declared_variations():
                 raise ValueError(
                     f"the preparation {preparation.preparation_id!r} is of the variation of an experiment, and "
                     f"experiment {experiment_id!r} declares no variation"
@@ -437,15 +440,13 @@ class SelectedEvaluator:
         """
         kind = self.evaluator.compares_variation
         # The conditions the Evaluator is calculated from, of each Task it is calculated from.
-        used = {
-            execution.task.task_id: roles for execution in executions if (roles := execution.conditions_for(kind))
-        }
+        used = {execution.task.task_id: execution for execution in executions if execution.conditions_for(kind)}
         return group_under(
             used,
             (
                 attempt
                 for attempt in attempts
-                if attempt.condition_role in used.get(attempt.task_id, ())
+                if attempt.task_id in used and used[attempt.task_id].includes(attempt, kind)
             ),
         )
 
@@ -515,7 +516,7 @@ def _require_managed_scoring(managed: Sequence[str], managed_scoring: FoundryMan
 
 
 def _declares_variation(experiment: Experiment, kind: VariationKind) -> bool:
-    return experiment.variation is not None and experiment.variation.kind is kind
+    return any(variation.kind is kind for variation in experiment.declared_variations())
 
 
 def _require_compared_variation(evaluator: Evaluator, experiments: Sequence[Experiment]) -> None:
@@ -592,29 +593,35 @@ def _invoke_agent(
     ask_confidence: bool,
     cancellation: Cancellation,
     clock: Callable[[], float],
-) -> tuple[Attempt, ConfidenceFollowUp]:
+) -> tuple[Attempt, ConfidenceFollowUp, EvidenceError | None]:
     """Invoke the agent for one Attempt and collect the evidence of it, short of its confidence evidence.
 
-    Returns the Attempt and the follow-up that completes it with its confidence evidence.
-    The two are separate so that an experiment can verify its condition in between.
+    Returns the Attempt, its confidence follow-up, and any invalid-evidence error.
+    The lifecycle verifies the condition and cleans up before raising that error.
     """
     limit = task.limits.attempt_timeout_seconds
     request = AttemptRequest(attempt_id=attempt_id, task_id=task.task_id, prompt=task.prompt, timeout_seconds=limit)
 
     def not_completed(
-        status: ExecutionStatus, why: str, invocation: Mapping[str, Any] | None = None
-    ) -> tuple[Attempt, ConfidenceFollowUp]:
+        status: ExecutionStatus, why: str, invocation: Mapping[str, Any] | None = None,
+        terminal_agent_failure: bool = False,
+    ) -> tuple[Attempt, ConfidenceFollowUp, EvidenceError | None]:
         attempt = Attempt(
             attempt_id=attempt_id,
             task_id=task.task_id,
             execution_status=status,
             execution_error=why,
+            terminal_agent_failure=terminal_agent_failure,
             retry_of=retry_of,
             invocation=invocation,
             operational_constraints=task.operational_constraints,
         )
         # The agent is not asked about an Attempt that did not complete.
-        return attempt, partial(_with_confidence, ask=None, ask_confidence=ask_confidence, cancellation=cancellation)
+        return (
+            attempt,
+            partial(_with_confidence, ask=None, ask_confidence=ask_confidence, cancellation=cancellation),
+            None,
+        )
 
     started = clock()
     try:
@@ -623,17 +630,19 @@ def _invoke_agent(
         why = f"{type(error).__name__}: {error}"
         # What the agent target recorded of the invocation stays on the Attempt, however it ended.
         recorded = error.invocation if isinstance(error, InvocationFailed) else None
+        terminal = isinstance(error, InvocationFailed) and error.terminal_agent_failure
         if isinstance(error, TimeoutError):
-            return not_completed(ExecutionStatus.TIMED_OUT, why, recorded)
+            return not_completed(ExecutionStatus.TIMED_OUT, why, recorded, terminal)
         # The sweep cannot interrupt an invocation. It measures, so that the limit holds
         # whether or not the agent target stopped at it.
         if limit is not None and clock() - started > limit:
             return not_completed(
-                ExecutionStatus.TIMED_OUT, f"{why}, after the Attempt's time limit of {limit:g} seconds", recorded
+                ExecutionStatus.TIMED_OUT, f"{why}, after the Attempt's time limit of {limit:g} seconds", recorded,
+                terminal,
             )
         if cancellation.requested():
-            return not_completed(ExecutionStatus.CANCELLED, f"{why}, after the sweep was cancelled", recorded)
-        return not_completed(ExecutionStatus.FAILED, why, recorded)
+            return not_completed(ExecutionStatus.CANCELLED, f"{why}, after the sweep was cancelled", recorded, terminal)
+        return not_completed(ExecutionStatus.FAILED, why, recorded, terminal)
     elapsed = clock() - started
     if limit is not None and elapsed > limit:
         # The limit applies to every Attempt alike, so a late answer is not scored.
@@ -642,19 +651,39 @@ def _invoke_agent(
             f"the agent target answered after the Attempt's time limit of {limit:g} seconds",
             response.invocation,
         )
-    outcome = task.success_rule(request, response)
-    if isinstance(outcome, NoTaskOutcomeYet):
+    evidence_errors: dict[str, str] = {}
+    fatal: EvidenceError | None = None
+    missing = object()
+
+    def collect(name: str, callback: Callable[[], Any]) -> Any:
+        try:
+            return callback()
+        except Exception as error:
+            evidence_errors[name] = f"{type(error).__name__}: {error}"
+        return missing
+
+    def validate(name: str, callback: Callable[[], Any]) -> Any:
+        nonlocal fatal
+        try:
+            return callback()
+        except EvidenceError as error:
+            fatal = error
+            evidence_errors[name] = f"{type(error).__name__}: {error}"
+            return missing
+
+    outcome = collect("task_outcome", lambda: task.success_rule(request, response))
+    if outcome is missing or isinstance(outcome, NoTaskOutcomeYet):
         outcome = None
     elif not isinstance(outcome, TaskOutcome):
-        raise EvidenceError(
+        fatal = EvidenceError(
             f"the task-success rule of Task {task.task_id!r} must return a TaskOutcome with its source, "
             f"or NO_TASK_OUTCOME_YET, got {outcome!r}"
         )
+        evidence_errors["task_outcome"] = f"{type(fatal).__name__}: {fatal}"
+        outcome = None
     # The task outcome is decided before the agent is asked for its confidence rating, so the
     # rating cannot enter the outcome, and the follow-up cannot disturb what the outcome is decided from.
     # The same holds for the violation assessments and the recorded actions.
-    violation_assessments = _assess_violations(task, request, response)
-    actions = None if action_evidence is None else _recorded_actions(action_evidence, request, response)
     attempt = Attempt(
         attempt_id=attempt_id,
         task_id=task.task_id,
@@ -664,15 +693,36 @@ def _invoke_agent(
         resource_measurements=_resource_measurements(elapsed, response.resource_measurements),
         invocation=response.invocation,
         operational_constraints=task.operational_constraints,
-        violation_assessments=violation_assessments,
-        action_evidence=actions,
     )
-    ask = partial(elicit_confidence, task, request, response, agent_target)
-    return attempt, partial(_with_confidence, ask=ask, ask_confidence=ask_confidence, cancellation=cancellation)
+    if fatal is None and task.violation_assessor is not None:
+        assessments = collect("violation_assessments", lambda: task.violation_assessor(request, response))
+        if assessments is not missing:
+            checked = validate(
+                "violation_assessments",
+                lambda: replace(attempt, violation_assessments=_assess_violations(task, assessments)),
+            )
+            if checked is not missing:
+                attempt = checked
+    if fatal is None and action_evidence is not None:
+        events = collect("action_evidence", lambda: action_evidence.record(request, response))
+        if events is not missing:
+            checked = validate("action_evidence", lambda: _recorded_actions(action_evidence, events))
+            if checked is not missing:
+                attempt = replace(attempt, action_evidence=checked)
+    attempt = replace(attempt, evidence_errors=evidence_errors)
+    ask = None if fatal is not None else partial(elicit_confidence, task, request, response, agent_target)
+    reason = "a customer evidence declaration was invalid, so no confidence request was sent"
+    return (
+        attempt,
+        partial(_with_confidence, ask=ask, ask_confidence=ask_confidence, cancellation=cancellation,
+                unavailable_reason=reason if fatal is not None else ATTEMPT_NOT_COMPLETED),
+        fatal,
+    )
 
 
 def _with_confidence(
-    attempt: Attempt, *, ask: Callable[[], Any] | None, ask_confidence: bool, cancellation: Cancellation
+    attempt: Attempt, *, ask: Callable[[], Any] | None, ask_confidence: bool, cancellation: Cancellation,
+    unavailable_reason: str = ATTEMPT_NOT_COMPLETED,
 ) -> Attempt:
     """The Attempt with its confidence evidence.
 
@@ -681,7 +731,8 @@ def _with_confidence(
     if not ask_confidence:
         return attempt
     if ask is None or attempt.execution_status is not ExecutionStatus.COMPLETED:
-        return replace(attempt, confidence=ConfidenceUnavailable(reason=ATTEMPT_NOT_COMPLETED))
+        reason = unavailable_reason if ask is None else ATTEMPT_NOT_COMPLETED
+        return replace(attempt, confidence=ConfidenceUnavailable(reason=reason))
     if cancellation.requested():
         return replace(attempt, confidence=ConfidenceUnavailable(reason=SWEEP_CANCELLED))
     confidence, recorded = ask()
@@ -703,12 +754,7 @@ def _resource_measurements(
     return (timed, *reported)
 
 
-def _assess_violations(
-    task: Task, request: AttemptRequest, response: AgentResponse
-) -> Sequence[ViolationAssessment]:
-    if task.violation_assessor is None:
-        return ()
-    assessments = task.violation_assessor(request, response)
+def _assess_violations(task: Task, assessments: Any) -> Sequence[ViolationAssessment]:
     if (
         not isinstance(assessments, Sequence)
         or isinstance(assessments, str)
@@ -722,9 +768,8 @@ def _assess_violations(
 
 
 def _recorded_actions(
-    declaration: ActionEvidenceDeclaration, request: AttemptRequest, response: AgentResponse
+    declaration: ActionEvidenceDeclaration, events: Any
 ) -> ActionEvidence | None:
-    events = declaration.record(request, response)
     if events is None:
         return None
     return ActionEvidence(source=declaration.evidence_source, events=events)

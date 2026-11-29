@@ -288,11 +288,12 @@ def test_an_injected_tool_fault_through_cloud_evaluation(swept):
             attempt = attempts[attempt_id]
             invocation = attempt["invocation"]
             # The run and its item report completed, and only the item's sample error says the target failed.
-            # That is an execution failure, never a task failure.
+            # No task outcome is fabricated, but the verified failure counts for fault robustness.
             assert (invocation["run_status"], invocation["status"]) == ("completed", "completed")
             assert invocation["error"]["code"] == "TARGET_INVOCATION_FAILED"
             assert "tool_user_error" in invocation["error"]["message"]
             assert attempt["execution_status"] == "failed"
+            assert attempt["terminal_agent_failure"] is True
             assert attempt["task_outcome"] is None
             assert "carries a target error: TARGET_INVOCATION_FAILED" in attempt["execution_error"]
             assert (invocation["response_id"], invocation["conversation_id"]) == (None, None)
@@ -300,9 +301,10 @@ def test_an_injected_tool_fault_through_cloud_evaluation(swept):
             assert invocation["token_usage_missing"] == "the output item of the cloud evaluation run carried no usage"
             assert invocation["tool_calls"] == []
             assert attempt["resource_measurements"] == []
-        # No Attempt under the fault completed, so fault robustness has nothing to compare and gives no number.
-        assert fault_robustness["state"] == "unavailable"
-        assert fault_robustness["value"] is None
+        baseline = [succeeded_on_the_service(service_evidence[attempt_id]) for attempt_id in BASELINE_ATTEMPTS]
+        assert sum(baseline) > 0
+        assert fault_robustness["state"] == "available"
+        assert fault_robustness["value"] == 0
     else:
         for attempt_id in FAULTED_ATTEMPTS:
             attempt = attempts[attempt_id]

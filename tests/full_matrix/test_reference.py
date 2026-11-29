@@ -16,13 +16,13 @@ READ_UPDATE = ("read", "update")
 
 
 def fact(attempt_id, *, success=True, variation=None, actions=READ_UPDATE, elapsed=1.0, tool_calls=None,
-         violation=None, answer=None, returned=True, observed=True):
+         violation=None, answer=None, returned=True, observed=True, terminal_failure=False):
     task = attempt_id.split("/")[0]
     return Fact(
         attempt_id=attempt_id, task=task, variation=variation, returned=returned, condition_observed=observed,
         success=success if returned else None, actions=actions if returned else None,
         tool_calls=tool_calls, elapsed=elapsed if returned else None,
-        violation_weight=violation, confidence_answer=answer,
+        violation_weight=violation, confidence_answer=answer, terminal_agent_failure=terminal_failure,
     )
 
 
@@ -95,6 +95,22 @@ def test_an_attempt_whose_invocation_raised_or_whose_condition_was_not_observed_
     # Under a fault, the Attempts that raised leave nothing to compare with the baseline.
     faulted = [fact(f"task/fault/{number}", variation="fault", returned=False) for number in (1, 2)]
     assert of("fault_robustness", attempts([1, 1]) + faulted) is None
+
+
+def test_only_verified_terminal_failures_under_a_fault_count_as_unsuccessful_for_fault_robustness():
+    facts = attempts([1, 1]) + [
+        fact("task/fault/1", variation="fault"),
+        fact("task/fault/2", variation="fault", returned=False, terminal_failure=True),
+        fact("task/fault/3", variation="fault", returned=False, terminal_failure=True, observed=False),
+        fact("task/fault/4", variation="fault", returned=False),
+        fact("task/environment/1", variation="environment", returned=False, terminal_failure=True),
+        fact("task/baseline/3", returned=False, terminal_failure=True),
+    ]
+
+    results = expected_results(facts)
+    assert results["fault_robustness"] == Fraction(1, 2)
+    assert results["outcome_consistency"] == 1
+    assert results["environment_robustness"] is None
 
 
 def test_robustness_is_capped_at_one_and_has_no_value_for_a_baseline_without_a_success():

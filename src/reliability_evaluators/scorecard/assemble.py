@@ -40,8 +40,8 @@ class ExecutionRecord:
     """What was planned for one experiment, or for one Task given without an experiment, and what was made.
 
     `status` says how the making of the Attempts ended. It is not a metric state, and it is
-    completed whenever every planned Attempt was made: whether each of those completed is
-    counted separately.
+    completed when every planned Attempt was made and the experiment was not stopped:
+    whether each Attempt completed is counted separately.
     """
 
     task_id: str
@@ -300,7 +300,16 @@ def build_scorecard(
     missing = [
         _missing_attempt_evidence(execution, attempts_by_id)
         for execution in executions
-        if execution.not_made or execution.not_completed
+        if execution.not_made or execution.not_completed or execution.status is not ExperimentStatus.COMPLETED
+    ] + [
+        {
+            "kind": "evidence_collection",
+            "attempt_id": attempt.attempt_id,
+            "task_id": attempt.task_id,
+            "errors": dict(attempt.evidence_errors),
+        }
+        for attempt in attempts
+        if attempt.evidence_errors
     ] + [
         {"kind": "metric_result", "metric_id": metric_id, **failure}
         for metric_id, failure in failures.items()

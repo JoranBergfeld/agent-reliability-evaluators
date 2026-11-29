@@ -69,6 +69,7 @@ The criterion above requires a value of at least 0.8 and at least 2 valid Tasks.
 | `assessed_by` | `offering` when the offering evaluated the condition, `customer` when your own assessment was recorded, `null` when not assessed. |
 | `provenance` | The provenance of your own assessment. `null` otherwise. |
 | `checks` | One entry per comparison the offering made: what was compared, the threshold, the observed number and whether it held. |
+| `allow_cut_short` | Present as `true` when the criterion explicitly permits an assessment on cut-short evidence. |
 
 A metric with no criterion has `"acceptance": null`.
 
@@ -82,12 +83,15 @@ Only a metric that is available, with an authoritative value, can be met or not 
 | The metric is not applicable | `the metric is not applicable: ` followed by its reason |
 | The metric is not configured | `the metric is not configured` |
 | The metric has no result because its Attempts were cut short | `the metric has no result because of an execution failure: ` followed by the failure's reason; see [execution limits and partial scorecards](../sweep/execution-limits.md#metrics-in-a-partial-scorecard) |
+| The metric has a value, but its planned evidence was cut short | `the metric's evidence was cut short for ` followed by the affected experiments and Tasks |
 | The metric has no result because [Foundry-managed scoring gave none](../managed_scoring/readme.md#when-managed-scoring-gives-no-result) | `the metric has no result because of an execution failure: Foundry-managed scoring gave no result for this metric, ...` followed by the execution error |
 | The value is an unverified result: [Foundry-managed scoring](../managed_scoring/readme.md#the-fidelity-check) returned it, and it did not pass its fidelity check | `the value is an unverified result: its fidelity to the evaluator-computed value has not been established` |
 | The condition is not one the offering assesses | `unsupported criterion: ` followed by what was not understood |
 | Your own assessment failed or returned no verdict with provenance | `the customer-supplied assessment ` followed by what went wrong |
 
 This holds whatever the criterion says. A criterion that only requires a minimum count is still not assessed when the measurement is unavailable.
+
+To assess an available, authoritative value despite cut-short evidence, explicitly set `allow_cut_short=True` on the `AcceptanceCriterion`. This also permits a customer-supplied assessor to run; it never permits assessment of an unavailable or unverified result. The opt-in is recorded as `acceptance.allow_cut_short`. Declare it again when recalculating if it should still apply.
 
 An unsupported criterion never passes. A condition with one part the offering understands and one it does not is unsupported as a whole, so the understood part cannot pass on its own. Examples of unsupported conditions: free text, an unknown part such as `{"every_task": ...}`, an unknown comparison such as `between`, a threshold that is not a number, a minimum count that is not a whole number, and a count of a unit the metric does not report.
 
@@ -128,7 +132,7 @@ With the Task values 0.36 and 1 of the worked example, the scorecard records:
 
 - `provenance` is required. It says who or what decided, and from what.
 - When a `customer_assessment` is given, the offering does not evaluate the `condition` itself. The condition is recorded as the statement of what you assessed.
-- Your function is not called for a metric that is unavailable, not applicable, not configured or unverified. Such a metric is not assessed, as above.
+- Your function is not called for a metric that is unavailable, not applicable, not configured or unverified, or whose evidence was cut short without an explicit opt-in. Such a metric is not assessed, as above.
 - A function that raises, or that returns anything other than a `CustomerAssessment` with a `True` or `False` verdict and a provenance, leaves the criterion not assessed. The measurements in the scorecard are kept.
 - Your function receives a copy. It cannot change the measurement.
 

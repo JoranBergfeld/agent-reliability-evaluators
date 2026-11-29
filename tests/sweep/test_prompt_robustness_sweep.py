@@ -281,6 +281,153 @@ PRESENTED = Condition(
 OF_NO_KIND = Condition(condition_id="other", description="A variation that declares no kind.")
 
 
+def test_one_experiment_shares_its_baseline_across_separate_variation_kinds_and_recalculates():
+    fixture = Fixture()
+    experiment = fixture.experiment(
+        attempts=2, variation=None, variations=[FAILS, PRESENTED, REWORDED], prompt_variants=[PLEASE, TERSE]
+    )
+
+    scorecard = fixture.sweep(
+        experiment, metrics=("outcome_consistency", "fault_robustness", "environment_robustness", "prompt_robustness")
+    )
+
+    assert len(scorecard["attempts"]) == 10
+    assert scorecard["experiments"][0]["execution"]["attempts_planned"] == 10
+    assert scorecard["experiments"][0]["variations"] == [condition.to_dict() for condition in (FAILS, PRESENTED, REWORDED)]
+    baseline = [f"add-item/original/attempt-{number}" for number in (1, 2)]
+    fault = [f"add-item/add-fails/attempt-{number}" for number in (1, 2)]
+    environment = [f"add-item/renamed/attempt-{number}" for number in (1, 2)]
+    prompt = [
+        f"add-item/reworded/{variant}/attempt-{number}"
+        for variant in ("please", "terse") for number in (1, 2)
+    ]
+    for metric_id, expected, value in (
+        ("outcome_consistency", baseline, 1),
+        ("fault_robustness", baseline + fault, 0),
+        ("environment_robustness", baseline + environment, 1),
+        ("prompt_robustness", baseline + prompt, 0.5),
+    ):
+        result = metric(scorecard, metric_id)
+        assert result["attempts_used"]["attempt_ids"] == expected
+        assert result["value"] == value
+
+    corrected = recalculate(
+        earlier_scorecard=scorecard,
+        outcome_corrections=[
+            OutcomeCorrection(
+                attempt_id=baseline[0], task_outcome=TaskOutcome(success=False, source="review"),
+                provenance="later review",
+            )
+        ],
+    )
+    assert metric(corrected, "outcome_consistency")["value"] == 0
+    assert metric(corrected, "fault_robustness")["value"] == 0
+    assert metric(corrected, "environment_robustness")["value"] == 1
+    assert metric(corrected, "prompt_robustness")["value"] == 1
+
+
+def test_separate_variations_of_the_same_kind_are_both_compared_with_one_baseline():
+    fixture = Fixture()
+    second_fault = Condition(
+        condition_id="second-fault", kind="fault", description="A separate fault.",
+        parameters={"add_fails": True},
+    )
+    experiment = fixture.experiment(
+        attempts=2, variation=None, variations=[FAILS, second_fault], prompt_variants=[]
+    )
+
+    scorecard = fixture.sweep(experiment, metrics=("fault_robustness",))
+    result = metric(scorecard, "fault_robustness")
+
+    assert len(scorecard["attempts"]) == 6
+    assert result["value"] == 0
+    assert result["counts"]["baseline_attempts"]["valid"] == 2
+    assert result["counts"]["fault_attempts"]["valid"] == 4
+    assert result["details"]["fault"]["condition_ids"] == ["add-fails", "second-fault"]
+
+    corrected = recalculate(
+        earlier_scorecard=scorecard,
+        outcome_corrections=[
+            OutcomeCorrection(
+                attempt_id="add-item/second-fault/attempt-1",
+                task_outcome=TaskOutcome(success=True, source="review"),
+                provenance="later review",
+            )
+        ],
+    )
+    result = metric(corrected, "fault_robustness")
+    assert result["value"] == 0.25
+    assert result["counts"]["baseline_attempts"]["valid"] == 2
+    assert result["counts"]["fault_attempts"]["valid"] == 4
+
+
+def test_continuing_state_starts_and_cleans_up_each_separate_condition_and_prompt_variant():
+    fixture = Fixture()
+    experiment = fixture.experiment(
+        attempts=2, starting_state="continuing", variation=None,
+        variations=[PRESENTED, REWORDED], prompt_variants=[PLEASE, TERSE],
+    )
+
+    scorecard = fixture.sweep(experiment)
+
+    for prefix in ("original", "renamed", "reworded/please", "reworded/terse"):
+        first = attempt(scorecard, f"add-item/{prefix}/attempt-1")
+        second = attempt(scorecard, f"add-item/{prefix}/attempt-2")
+        assert [step["point"] for step in first["lifecycle"]] == ["prepare_state", "apply_condition", "verify_condition"]
+        assert [step["point"] for step in second["lifecycle"]] == ["apply_condition", "verify_condition", "clean_up"]
+
+
+def test_cut_short_is_calculated_per_variation_kind_not_for_the_whole_experiment():
+    fixture = Fixture()
+    fixture.controls = FakeControls(
+        fixture.service, failures={("clean_up", "add-item/renamed/attempt-1"): "could not restore the service"}
+    )
+    experiment = fixture.experiment(
+        attempts=2, variation=None, variations=[FAILS, PRESENTED, REWORDED], prompt_variants=[PLEASE]
+    )
+
+    scorecard = fixture.sweep(experiment, metrics=("fault_robustness", "environment_robustness", "prompt_robustness"))
+
+    assert metric(scorecard, "fault_robustness")["value"] == 0
+    assert metric(scorecard, "fault_robustness")["cut_short"]["experiment_ids"] == []
+    assert metric(scorecard, "environment_robustness")["cut_short"]["experiment_ids"] == ["add-item"]
+    assert metric(scorecard, "prompt_robustness")["cut_short"]["experiment_ids"] == ["add-item"]
+
+
+@pytest.mark.parametrize(
+    "variations",
+    [
+        [FAILS, FAILS],
+        [Condition(condition_id="original", kind="fault", description="Duplicates the baseline.")],
+        ["fault"],
+        "fault",
+    ],
+)
+def test_duplicate_or_invalid_variations_are_rejected_before_invocation(variations):
+    fixture = Fixture()
+    with pytest.raises(ValueError):
+        fixture.experiment(attempts=1, variation=None, variations=variations, prompt_variants=[])
+    assert fixture.agent.prompts == {}
+
+
+def test_single_and_multiple_variation_forms_cannot_be_mixed():
+    fixture = Fixture()
+    with pytest.raises(ValueError, match="variation"):
+        fixture.experiment(attempts=1, variation=FAILS, variations=[PRESENTED], prompt_variants=[])
+    assert fixture.agent.prompts == {}
+
+
+def test_prompt_variations_cannot_change_other_parameters_even_among_separate_variations():
+    fixture = Fixture()
+    mixed = Condition(
+        condition_id="reworded-with-fault", kind="prompt", description="Two changes.",
+        parameters={"add_fails": True},
+    )
+    with pytest.raises(ValueError, match="changes the wording.*nothing else"):
+        fixture.experiment(attempts=1, variation=None, variations=[FAILS, mixed], prompt_variants=[PLEASE])
+    assert fixture.agent.prompts == {}
+
+
 @pytest.mark.parametrize(
     ("declared", "problem"),
     [
@@ -482,9 +629,8 @@ def test_the_human_readable_report_shows_the_exact_text_of_each_prompt_variant()
 def test_an_experiment_that_stopped_before_its_last_prompt_variant_cut_the_attempts_of_the_metric_short():
     # One Attempt under the Task's own prompt and one under each of two variants are planned. The
     # clean-up after the Attempt under "please" fails, so the Attempt under "terse" is not made.
-    # The baseline has 1/1. "please" did not complete, so no Attempt under a variant is valid and the
-    # Evaluator has nothing to compare. The planned Attempts were cut short: that is an execution
-    # failure, and not an unavailable measurement of the agent.
+    # The baseline and "please" both completed successfully before cleanup failed, so their
+    # evidence remains scoreable, but the result is explicitly marked as cut short.
     failing = {("clean_up", "add-item/reworded/please/attempt-1"): "the list could not be deleted"}
     fixture = Fixture(controls=lambda service: FakeControls(service, failures=failing))
 
@@ -500,10 +646,9 @@ def test_an_experiment_that_stopped_before_its_last_prompt_variant_cut_the_attem
     assert experiment["execution"]["attempts_not_made"] == 1
     prompt_robustness = metric(scorecard)
     assert prompt_robustness["cut_short"] == {"experiment_ids": ["add-item"], "task_ids": []}
-    assert prompt_robustness["state"] is None
-    assert prompt_robustness["value"] is None
-    assert prompt_robustness["execution_failure"]["experiment_ids"] == ["add-item"]
-    assert prompt_robustness["execution_failure"]["reason"].endswith("no valid Attempt under the prompt variation")
+    assert prompt_robustness["state"] == "available"
+    assert prompt_robustness["value"] == 1
+    assert prompt_robustness.get("execution_failure") is None
 
 REVIEWED = OutcomeCorrection(
     attempt_id="add-item/reworded/terse/attempt-1",

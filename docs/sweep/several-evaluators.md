@@ -44,13 +44,13 @@ Each Evaluator declares what it needs. The sweep reads two things from that.
 | Fault robustness, environment robustness | Nothing in particular. The variation is applied and verified by the controls of the experiment, for every Evaluator alike. |
 | Prompt robustness | Nothing in particular. The prompt variants are declared by the experiment, and its Attempts under them are made for every Evaluator alike. |
 | Distributional and sequential trajectory consistency | Action evidence from one declared evidence source, read by one declared recorder. |
-| Calibration, strict confidence discrimination, Brier-based score | A confidence follow-up after each completed Attempt. |
+| Calibration, strict confidence discrimination, Brier-based score | A confidence follow-up after each completed baseline Attempt. |
 
-**Which experimental conditions it is calculated from.** Each robustness metric compares two conditions: it is calculated from the Attempts of the experiments whose variation declares its kind, under the baseline and under that variation. The kind is `fault` for fault robustness, `environment` for environment robustness and `prompt` for prompt robustness. No robustness metric is given an Attempt of an experiment that declares another kind. Every other Evaluator is calculated from Attempts under the baseline.
+**Which experimental conditions it is calculated from.** Each robustness metric compares the baseline with variations of its own kind: `fault` for fault robustness, `environment` for environment robustness and `prompt` for prompt robustness. An experiment may declare several separate kinds; a robustness metric receives its baseline and only its variations of the matching kind. Every other Evaluator is calculated from Attempts under the baseline.
 
 ## When Attempts are shared
 
-Two Evaluators share Attempts when everything they both need the Attempts to be made with is the same. What only one of them needs is collected for that one and does not change what the other is scored from. A confidence follow-up, for example, comes after the task outcome, the violation assessments and the recorded actions of an Attempt have been taken, so calibration, strict confidence discrimination and the Brier-based score share Attempts with each other and with any other Evaluator. The agent is asked once per Attempt, however many of the three are selected.
+Two Evaluators share Attempts when everything they both need the Attempts to be made with is the same. What only one of them needs is collected for that one and does not change what the other is scored from. A confidence follow-up, for example, comes after the task outcome, the violation assessments and the recorded actions of an Attempt have been taken, so calibration, strict confidence discrimination and the Brier-based score share Attempts with each other and with any other Evaluator. The agent is asked once per completed baseline Attempt, however many of the three are selected.
 
 With one `action_evidence` declaration for the whole sweep, as above, nothing differs. All selected Evaluators are scored from the same Attempts, and each planned Attempt is made once.
 
@@ -104,7 +104,7 @@ An experiment that is run again is a run of its own. It has its own entry under 
 
 Two recordings are the same when they have the same `evidence_source` and the same `record` callable. A different callable is a different requirement, also when it happens to read the same data.
 
-The agent is asked for its confidence only after the Attempts of a set in which an Evaluator uses confidence. Attempts made separately for another Evaluator have no confidence evidence.
+The agent is asked for its confidence only after completed baseline Attempts of a set in which an Evaluator uses confidence. Variation Attempts record why no request was sent. Attempts made separately for another Evaluator have no confidence evidence.
 
 `ConfiguredEvaluator(action_evidence=...)` is rejected for an Evaluator that does not use action evidence. The declaration would have no effect, and the sweep does not accept one silently.
 

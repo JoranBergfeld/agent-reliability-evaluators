@@ -8,9 +8,9 @@ import json
 
 import pytest
 
-from reliability_evaluators.evidence import TaskOutcome
+from reliability_evaluators.evidence import OutcomeCorrection, TaskOutcome
 from reliability_evaluators.scorecard import AcceptanceCriterion, CustomerAssessment, to_json
-from reliability_evaluators.sweep import Task, run_sweep
+from reliability_evaluators.sweep import Task, recalculate, run_sweep
 from tests.fakes import FakeAgentTarget
 from tests.fakes import fake_baseline_experiments
 
@@ -211,6 +211,76 @@ def test_a_criterion_for_a_metric_that_is_not_configured_is_not_assessed():
         {"value": {"at_most": 0.1}}, "the metric is not configured"
     )
     assert acceptance(scorecard) is None
+
+
+@pytest.mark.parametrize("customer_assessor", [False, True])
+@pytest.mark.parametrize("allow_cut_short", [False, True])
+def test_cut_short_evidence_requires_explicit_acceptance_opt_in(customer_assessor, allow_cut_short):
+    target = FakeAgentTarget({"close": ["success"] * 5})
+    calls = []
+
+    def assess(metric):
+        calls.append(metric)
+        return CustomerAssessment(met=True, provenance="release-gate")
+
+    criterion = on_outcome_consistency(
+        "release gate" if customer_assessor else {"value": {"at_least": 0.9}},
+        **({"customer_assessment": assess} if customer_assessor else {}),
+        **({"allow_cut_short": True} if allow_cut_short else {}),
+    )
+    task = Task(
+        task_id="close", prompt="Close it.", attempts=5,
+        success_rule=lambda attempt, response: TaskOutcome(success=True, source=SOURCE),
+    )
+    scorecard = run_sweep(
+        experiments=fake_baseline_experiments([task]), agent_target=target,
+        metrics=["outcome_consistency"], acceptance_criteria=[criterion],
+        cancellation=lambda: len(target.service_state) >= 2,
+    )
+
+    assert scorecard["metrics"][0]["value"] == 1
+    assert scorecard["metrics"][0]["cut_short"]["experiment_ids"] == ["close"]
+    verdict = acceptance(scorecard)
+    if allow_cut_short:
+        assert verdict["status"] == "met"
+        assert verdict["allow_cut_short"] is True
+        assert len(calls) == int(customer_assessor)
+    else:
+        assert verdict["status"] == "not_assessed"
+        assert "close" in verdict["reason"]
+        assert calls == []
+
+    recalculated = recalculate(
+        earlier_scorecard=scorecard,
+        outcome_corrections=[
+            OutcomeCorrection(
+                attempt_id="close/baseline/attempt-1",
+                task_outcome=TaskOutcome(success=False, source="review"),
+                provenance="reviewed",
+            )
+        ],
+        acceptance_criteria=[criterion],
+    )
+    assert acceptance(recalculated)["status"] == ("not_met" if allow_cut_short and not customer_assessor
+                                                   else "met" if allow_cut_short else "not_assessed")
+    if allow_cut_short:
+        assert acceptance(recalculated)["allow_cut_short"] is True
+
+
+def test_an_unsupported_criterion_is_still_identified_when_evidence_is_cut_short():
+    target = FakeAgentTarget({"close": ["success"] * 4})
+    task = Task(
+        task_id="close", prompt="Close it.", attempts=4,
+        success_rule=lambda attempt, response: TaskOutcome(success=True, source=SOURCE),
+    )
+    scorecard = run_sweep(
+        experiments=fake_baseline_experiments([task]), agent_target=target,
+        metrics=["outcome_consistency"],
+        acceptance_criteria=[on_outcome_consistency({"value": {"between": [0.5, 1]}})],
+        cancellation=lambda: len(target.service_state) >= 2,
+    )
+
+    assert acceptance(scorecard)["reason"].startswith("unsupported criterion:")
 
 
 @pytest.mark.parametrize(

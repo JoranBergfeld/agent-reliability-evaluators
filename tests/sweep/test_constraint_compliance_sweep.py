@@ -280,7 +280,7 @@ def test_an_attempt_that_was_assessed_counts_also_when_its_execution_did_not_com
         experiments=[experiment], agent_target=FakeTodoAgent(service), metrics=["constraint_compliance"]
     )
 
-    assert [attempt["execution_status"] for attempt in scorecard["attempts"]] == ["completed", "cleanup_failed"]
+    assert [attempt["execution_status"] for attempt in scorecard["attempts"]] == ["completed", "completed"]
     constraint_compliance = metric(scorecard)
     assert constraint_compliance["state"] == "available"
     assert constraint_compliance["value"] == 0.5

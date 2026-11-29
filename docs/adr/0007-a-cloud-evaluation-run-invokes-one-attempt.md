@@ -14,7 +14,7 @@ Decided while building the entry point ([#45](https://github.com/JoranBergfeld/a
 
 ## Consequences
 
-- Experiments and their Attempts run sequentially, as they do from customer code: the next run is made only after the one before has ended and the controls of its Attempt have run. `max_concurrent_attempts` does not make experiments concurrent; every Task in a new sweep belongs to an experiment.
+- Experiments and their Attempts run sequentially, as they do from customer code: the next run is made only after the one before has ended and the controls of its Attempt have run. `max_concurrent_attempts` must be 1; every Task in a new sweep belongs to an experiment.
 - The starting-state policy is followed by the sweep, not by Foundry. A run is a new conversation and resets nothing outside it. Under continuing state the Attempts are still separate runs.
 - Each Attempt pays the overhead of a run. A time limit declared for an Attempt covers the whole run, not only the agent's answer.
 - A run's counts and usage rows describe one Attempt. Nothing is summed or grouped from them.

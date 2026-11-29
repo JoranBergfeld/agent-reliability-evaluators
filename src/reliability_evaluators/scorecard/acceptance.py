@@ -63,15 +63,21 @@ class AcceptanceCriterion:
     less_than. `minimum_counts` requires that many valid items of an evidence unit the
     metric counts. Any other condition is not assessed, unless `customer_assessment` is
     given: then the customer's assessor decides and the offering does not.
+
+    An available metric whose planned evidence was cut short is not assessed unless
+    `allow_cut_short` is explicitly True.
     """
 
     metric_id: str
     condition: Any
     customer_assessment: CustomerAssessor | None = None
+    allow_cut_short: bool = False
 
     def __post_init__(self) -> None:
         if not any(metric.metric_id == self.metric_id for metric in RELIABILITY_METRICS):
             raise ValueError(f"{self.metric_id!r} is not a reliability metric")
+        if type(self.allow_cut_short) is not bool:
+            raise ValueError("allow_cut_short must be True or False")
         try:
             as_json = json.dumps(self.condition, allow_nan=False)
         except (TypeError, ValueError) as error:
@@ -94,8 +100,15 @@ def criteria_by_metric(criteria: Iterable[AcceptanceCriterion]) -> dict[str, Acc
 
 def assess(criterion: AcceptanceCriterion, entry: dict[str, Any]) -> dict[str, Any]:
     """Assess one metric's scorecard entry against the customer's criterion for it."""
+    assessment = _assess(criterion, entry)
+    if criterion.allow_cut_short:
+        assessment["allow_cut_short"] = True
+    return assessment
+
+
+def _assess(criterion: AcceptanceCriterion, entry: dict[str, Any]) -> dict[str, Any]:
     condition = criterion.condition
-    no_verdict = _why_no_verdict_is_possible(entry)
+    no_verdict = _why_no_verdict_is_possible(entry, allow_cut_short=criterion.allow_cut_short)
     if criterion.customer_assessment is not None:
         if no_verdict:
             return _assessment(condition, "not_assessed", reason=no_verdict)
@@ -163,7 +176,7 @@ _STATES_WITHOUT_A_VALUE = {
 }
 
 
-def _why_no_verdict_is_possible(entry: Mapping[str, Any]) -> str | None:
+def _why_no_verdict_is_possible(entry: Mapping[str, Any], *, allow_cut_short: bool) -> str | None:
     """Only an available metric with an authoritative value can be met or not met.
 
     Everything else, including a state or a fidelity this module does not know, is named
@@ -184,6 +197,16 @@ def _why_no_verdict_is_possible(entry: Mapping[str, Any]) -> str | None:
             "the value is an unverified result: its fidelity to the evaluator-computed value "
             "has not been established"
         )
+    cut_short = entry.get("cut_short") or {}
+    if not allow_cut_short:
+        experiments, tasks = cut_short.get("experiment_ids", ()), cut_short.get("task_ids", ())
+        names = []
+        if experiments:
+            names.append("experiments " + ", ".join(map(repr, experiments)))
+        if tasks:
+            names.append("Tasks " + ", ".join(map(repr, tasks)))
+        if names:
+            return "the metric's evidence was cut short for " + " and ".join(names)
     return None
 
 

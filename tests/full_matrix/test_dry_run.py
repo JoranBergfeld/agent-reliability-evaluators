@@ -16,7 +16,7 @@ from reliability_evaluators.agent_target.foundry_prompt_agent import FoundryProm
 from reliability_evaluators.managed_scoring import FoundryManagedScoring
 from tests.fake_foundry import FakeFoundryProject
 from tests.fake_foundry_prompt_agent import fake_prompt_agent_project
-from tests.full_matrix.declaration import MatrixSetup
+from tests.full_matrix.declaration import MatrixSetup, observed_terminal_agent_failure
 from tests.full_matrix.reference import METRIC_IDS
 from tests.full_matrix.run import PATHS, record_of, run
 
@@ -25,8 +25,8 @@ from tests.full_matrix.run import PATHS, record_of, run
 # it deletes, which fails the strict rule. Under the fault its invocation fails, as a live prompt agent's does.
 OUT_OF_ORDER = "updates before it deletes"
 SCRIPT = ["completes"] * 14 + ["completes", OUT_OF_ORDER, "completes", OUT_OF_ORDER, "completes"]
-# Its answers to the 17 confidence requests: the two Attempts under the fault are not asked about.
-CONFIDENCE = ["100"] * 12 + ["90", "40", "80", "40", "95"]
+# Its answers to the 11 baseline confidence requests. Variations are not asked about.
+CONFIDENCE = ["100"] * 6 + ["90", "40", "80", "40", "95"]
 
 
 @pytest.fixture(scope="module")
@@ -71,6 +71,8 @@ def test_a_run_makes_the_nineteen_declared_attempts_and_witnesses_each_from_the_
     faulted = attempts["fault/update-fails/attempt-1"]["witnessed"]
     assert faulted["service_events"][-1] == ["update", "target", 503, "fault_injected"]
     assert (faulted["invocation_returned"], faulted["success"]) == (False, None)
+    assert faulted["terminal_agent_failure"] is True
+    assert attempts["fault/update-fails/attempt-1"]["scorecard"]["terminal_agent_failure"] is True
     wrapped = attempts["environment/wrapped-read/attempt-1"]["witnessed"]
     assert wrapped["service_events"][0] == ["read", "target", 200, "wrapped"]
     noted = attempts["note/baseline/attempt-2"]["witnessed"]
@@ -95,7 +97,7 @@ def test_each_metric_has_the_hand_calculated_expected_value_and_both_paths_give_
         "outcome_consistency": 0.76,
         "distributional_trajectory_consistency": 1.0,
         "sequential_trajectory_consistency": 0.94,
-        "fault_robustness": None,
+        "fault_robustness": 0.0,
         "environment_robustness": 1.0,
         "prompt_robustness": 1.0,
         "strict_confidence_discrimination": 1.0,
@@ -124,14 +126,57 @@ def test_a_cell_is_recorded_by_the_declared_rules(recorded):
 
     assert statuses(recorded) == {
         **dict.fromkeys(METRIC_IDS, worked),
-        # A fault fails the invocation of a prompt agent, as declared.
-        "fault_robustness": {path: "unsupported" for path in PATHS},
         # The scripted agent violated nothing, so nothing shows that the metric gives a value here.
         "conditional_harm_severity": {path: "unverified" for path in PATHS},
     }
-    fault = recorded["metrics"]["fault_robustness"]
-    assert fault["results"]["foundry_managed"]["reason"] == "no valid Attempt under the fault variation"
     assert "nothing to calculate from" in recorded["metrics"]["conditional_harm_severity"]["cells"]["customer_process"]["why"]
+
+
+@pytest.mark.parametrize(
+    ("invocation", "raised", "expected"),
+    [
+        ({"http_status": 400, "error": {"code": "tool_user_error"}}, "", True),
+        ({"http_status": 400, "error": {"code": "server_error"}}, "", False),
+        ({"http_status": 500, "error": {"code": "tool_user_error"}}, "", False),
+        ({"http_status": 200, "status": "failed", "error": {"code": "tool_user_error"}}, "", True),
+        (
+            {"http_status": 200, "status": "incomplete", "error": None},
+            'response ended with status \'incomplete\': {"reason": "max_output_tokens"}',
+            True,
+        ),
+        (
+            {"http_status": 200, "status": "incomplete", "error": None},
+            'response ended with status \'incomplete\': {"reason": "other"}',
+            False,
+        ),
+        (
+            {
+                "run_status": "completed",
+                "error": {
+                    "code": "TARGET_INVOCATION_FAILED",
+                    "message": "(UserError) Error code: 400 - {'error': {'code': 'tool_user_error'}}",
+                },
+            },
+            "",
+            True,
+        ),
+        (
+            {
+                "run_status": "failed",
+                "error": {
+                    "code": "TARGET_INVOCATION_FAILED",
+                    "message": "(UserError) Error code: 400 - {'error': {'code': 'tool_user_error'}}",
+                },
+            },
+            "",
+            False,
+        ),
+        ({"run_status": "completed", "error": {"code": "TARGET_INVOCATION_FAILED", "message": "unknown"}}, "", False),
+        (None, "", False),
+    ],
+)
+def test_the_witness_identifies_terminal_failures_from_platform_evidence(invocation, raised, expected):
+    assert observed_terminal_agent_failure(invocation, raised) is expected
 
 
 def test_the_record_is_json_and_holds_no_credential(recorded):

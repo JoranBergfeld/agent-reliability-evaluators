@@ -10,7 +10,7 @@ from ..evidence import Attempt, ConditionRole, ExecutionStatus, ExperimentStatus
 from ..scorecard import ExecutionRecord
 from .declaration import Experiment, Task
 
-# An Attempt whose invocation of the agent ended this way is made again while it has retries left.
+# These endings may be retried while retries remain, unless the agent-run failure is terminal.
 RETRYABLE = (ExecutionStatus.FAILED, ExecutionStatus.TIMED_OUT)
 
 CANCELLED = "the sweep was cancelled"
@@ -26,7 +26,11 @@ def has_a_retry_left(attempt: Attempt, task: Task, retry: int) -> bool:
 
     `retry` says which retry the Attempt is, 0 for the first execution of a planned Attempt.
     """
-    return attempt.execution_status in RETRYABLE and retry < task.limits.max_retries
+    return (
+        attempt.execution_status in RETRYABLE
+        and not attempt.terminal_agent_failure
+        and retry < task.limits.max_retries
+    )
 
 
 def group_under(
@@ -113,10 +117,18 @@ class Execution:
         """
         if kind is None:
             return (ConditionRole.BASELINE,)
-        variation = self.experiment.variation
-        if variation is not None and variation.kind is kind:
+        if any(variation.kind is kind for variation in self.experiment.declared_variations()):
             return (ConditionRole.BASELINE, ConditionRole.VARIATION)
         return ()
+
+    def includes(self, attempt: Attempt, kind: VariationKind | None) -> bool:
+        """Whether this Attempt belongs to the baseline or the compared variation kind."""
+        if attempt.condition_role not in self.conditions_for(kind):
+            return False
+        return (
+            attempt.condition_role is ConditionRole.BASELINE
+            or attempt.intended_condition.kind is kind
+        )
 
     def cut_short_for(self, kind: VariationKind | None) -> bool:
         """Whether the Attempts such an Evaluator is calculated from were cut short.
@@ -124,9 +136,12 @@ class Execution:
         They were when not all of them were made, or not one of them completed.
         """
         roles = self.conditions_for(kind)
-        made = [attempt for attempt in self.last if attempt.condition_role in roles]
+        made = [attempt for attempt in self.last if self.includes(attempt, kind)]
+        planned = self.experiment.attempts_planned(ConditionRole.BASELINE)
+        if kind is not None:
+            planned += self.experiment.attempts_planned(ConditionRole.VARIATION, kind)
         return bool(roles) and (
-            len(made) < sum(self.experiment.attempts_planned(role) for role in roles)
+            len(made) < planned
             or not any(attempt.execution_status is ExecutionStatus.COMPLETED for attempt in made)
         )
 
@@ -153,7 +168,7 @@ def execution_of(
         status, reason = gate.stopped, gate.reason
     elif any(attempt.execution_status is ExecutionStatus.CANCELLED for attempt in last):
         status, reason = ExperimentStatus.CANCELLED, CANCELLED
-    elif not_made:
+    elif stop_reason is not None or not_made:
         status, reason = ExperimentStatus.STOPPED, stop_reason
     else:
         status, reason = ExperimentStatus.COMPLETED, None

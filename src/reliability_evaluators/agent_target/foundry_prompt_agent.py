@@ -21,6 +21,8 @@ from .foundry_hosted import (
     SHOWN_BODY,
     decoded_arguments,
     error_of_an_answer,
+    is_terminal_response_failure,
+    is_tool_user_error,
     measured_of_an_attempt,
     output_items,
     output_text,
@@ -229,6 +231,7 @@ def _completed(
         raise InvocationFailed(
             f"the Foundry project answered HTTP {answer.status}: {_described(error_of_an_answer(answer))}",
             invocation=recorded({}),
+            terminal_agent_failure=answer.status == 400 and is_tool_user_error(error_of_an_answer(answer)),
         )
     if not isinstance(response, dict) or output_items(response) is None:
         raise InvocationFailed(
@@ -238,7 +241,9 @@ def _completed(
     record = recorded(response)
     failure = failure_of_a_response(response)
     if failure is not None:
-        raise InvocationFailed(failure, invocation=record)
+        raise InvocationFailed(
+            failure, invocation=record, terminal_agent_failure=is_terminal_response_failure(response)
+        )
     return response, record
 
 

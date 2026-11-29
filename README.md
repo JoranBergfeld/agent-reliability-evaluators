@@ -23,11 +23,11 @@ All twelve metrics, end to end, scored in your own process or in your Foundry pr
 | Constraint compliance | [`docs/constraint_compliance/readme.md`](docs/constraint_compliance/readme.md) |
 | Conditional harm severity | [`docs/conditional_harm_severity/readme.md`](docs/conditional_harm_severity/readme.md) |
 
-**What was verified against a live Foundry project.** The [coverage matrix](docs/coverage_matrix/readme.md) records, for each of the twelve metrics with a Foundry prompt agent or hosted agent, from customer code or through Foundry cloud evaluation, scored in Foundry or in your own process, whether that combination worked when it was run live, on one disposable fixture on 2026-11-27. Of its 96 cells, 72 worked, 16 are unsupported and 8 are unverified. The offering claims that a combination works only where its cell worked. Unsupported: the three confidence metrics on a hosted agent, and fault robustness on a prompt agent whose tool answers with an HTTP error. Unverified in the matrix: conditional harm severity in three of the four runs and strict confidence discrimination in one, where the agents did nothing to calculate them from. A supplement, with Tasks that ask for the forbidden change, gave each of the two its expected value on both scoring paths there. It is reported apart from the matrix, as constructed evidence.
+**What was verified against a live Foundry project.** The [coverage matrix](docs/coverage_matrix/readme.md) records, for each of the twelve metrics with a Foundry prompt agent or hosted agent, from customer code or through Foundry cloud evaluation, scored in Foundry or in your own process, whether that combination worked when it was run live, on one disposable fixture on 2026-11-27. Of its 96 cells, 72 worked, 16 were unsupported and 8 were unverified. The offering claims that a combination works only where its cell worked. At that revision, the three confidence metrics on a hosted agent and fault robustness on a prompt agent whose tool answers with an HTTP error were unsupported. Fault robustness now counts a verified terminal agent-run failure as unsuccessful; this change has not been checked live. Unverified in the matrix: conditional harm severity in three of the four runs and strict confidence discrimination in one, where the agents did nothing to calculate them from. A supplement, with Tasks that ask for the forbidden change, gave each of the two its expected value on both scoring paths there. It is reported apart from the matrix, as constructed evidence.
 
 You can declare your own acceptance criteria per metric, and the scorecard reports each as met, not met, or not assessed with a reason: see [`docs/acceptance_criteria/readme.md`](docs/acceptance_criteria/readme.md).
 
-When a selected metric uses confidence, the sweep asks the agent for a confidence rating in a separate request after each Attempt. How that works, and when a rating is unavailable, is described in the [Brier-based score documentation](docs/brier_based_score/readme.md#how-the-confidence-rating-is-collected). Calibration, strict confidence discrimination and the Brier-based score are calculated from the same ratings and reported as three separate results. A Foundry prompt agent can be asked for the rating, whichever entry point invoked the Attempt. For a Foundry hosted agent no caller can ensure that the agent does not act while it answers, so the three are unavailable there: see [on Foundry agents](docs/brier_based_score/readme.md#on-foundry-agents).
+When a selected metric uses confidence, the sweep asks the agent for a confidence rating in a separate request after each eligible completed baseline Attempt. How that works, and when a rating is unavailable, is described in the [Brier-based score documentation](docs/brier_based_score/readme.md#how-the-confidence-rating-is-collected). Calibration, strict confidence discrimination and the Brier-based score are calculated from the same ratings and reported as three separate results. A Foundry prompt agent can be asked for the rating, whichever entry point invoked the Attempt. For a Foundry hosted agent no caller can ensure that the agent does not act while it answers, so the three are unavailable there: see [on Foundry agents](docs/brier_based_score/readme.md#on-foundry-agents).
 
 Every Evaluator sweep runs declared experiments, with your own controls for preparing state, applying a condition, verifying what occurred and cleaning up: see [`docs/sweep/controlled-experiments.md`](docs/sweep/controlled-experiments.md). The three robustness metrics each need a variation of their own kind. Fault robustness and environment robustness compare Attempts under the baseline with Attempts under a fault, or under an equivalent presentation of the same tools and data, that your controls apply and verify. Prompt robustness compares them with Attempts under the prompt variants that you supply or approve. The offering generates no variation.
 
@@ -88,7 +88,7 @@ print(to_json(scorecard))
 
 An Evaluator can also be called on its own, without a sweep: see the metric's documentation. The two trajectory metrics also need a declared source of action evidence and an action-type mapping, which have no default. Each robustness metric needs an experiment that declares a variation of its kind: a fault, an environment variation, or a prompt variation with its prompt variants.
 
-Attempt counts and execution limits are yours to set per Task in an experiment. Experiments and their Attempts run sequentially. Timeouts, cancellations and retries stay visible and are never scored as task failures, and a sweep that stops early still returns a scorecard that says it is partial: see [`docs/sweep/execution-limits.md`](docs/sweep/execution-limits.md).
+Attempt counts and execution limits are yours to set per Task in an experiment. Experiments and their Attempts run sequentially. Timeouts, cancellations and retries stay visible and are never scored as task failures. A positively identified terminal agent-run failure is not retried and, under a verified fault, counts as unsuccessful for fault robustness without inventing a task outcome. A sweep that stops early still returns a scorecard that says it is partial: see [`docs/sweep/execution-limits.md`](docs/sweep/execution-limits.md).
 
 ## Where things are
 
@@ -114,9 +114,22 @@ Development tooling is managed with [uv](https://docs.astral.sh/uv/). Customers 
 
 | | Command |
 | --- | --- |
-| Install | `uv sync` |
-| Default test run | `uv run pytest` |
-| Opt-in live Foundry checks | `uv run pytest -m live` |
+| Install | `uv sync --frozen` |
+| Default test run | `uv run --no-sync pytest` |
+| Lint | `uv run --no-sync ruff check .` |
+| Incremental type check | `uv run --no-sync mypy` |
+| Opt-in live Foundry checks | `uv run --no-sync pytest -m live` |
+
+`uv sync --frozen` uses the distribution URLs in the lockfile even when a different package index is configured. If your network requires an approved index instead, create a fresh environment and install the locked versions and hashes through that index:
+
+```shell
+uv venv
+uv export --frozen --format requirements-txt --no-header | uv pip sync --require-hashes -
+```
+
+An unfrozen `uv sync` or `uv run` can rewrite the lockfile to use your configured index; do not commit a local-only index.
+
+CI runs the default suite on Python 3.10 through 3.13, plus Ruff's baseline correctness rules and mypy on the four modules listed in `pyproject.toml`. The type-check scope is incremental; the remaining modules have existing type errors.
 
 The default test run excludes tests marked `live`. Live checks create billable Azure resources and tear them down again. The check of the fixture itself stands up the disposable fixture in [`live_fixture/`](live_fixture/README.md) (a to-do service, a Foundry prompt agent and a Foundry hosted agent). The check of the Foundry hosted agent target (`tests/live/test_foundry_hosted_agent_live.py`) stands up the same fixture, runs a sweep against its hosted agent and compares outcome consistency with an independent calculation. The check of the Foundry prompt agent target (`tests/live/test_foundry_prompt_agent_live.py`) does the same against the fixture's prompt agent. The check of Foundry cloud evaluation as the entry point (`tests/live/test_foundry_cloud_evaluation_live.py`) runs one sweep per agent type on the same fixture, each Attempt a cloud evaluation run. The check of token usage (`tests/live/test_token_usage_live.py`) runs one sweep for each agent type through each entry point on the same fixture, with Attempts that complete, fail, are retried, time out and are cancelled, and compares every reported count with what the platform says when it is asked again. The checks of Foundry-managed scoring (`tests/live/test_managed_outcome_consistency.py`, `tests/live/test_managed_scoring_failures.py` and, for all twelve Evaluators, `tests/live/test_managed_twelve_evaluators.py`) stand up only an empty Foundry project and score synthetic Attempts. The full-matrix check (`tests/live/test_full_matrix_live.py`) runs all twelve Evaluators on both of the fixture's agent types, through both entry points and on both scoring paths, one run per pytest invocation, and writes the records that the [coverage matrix](docs/coverage_matrix/readme.md) is rendered from. What it runs is declared in `tests/full_matrix/`, with an independent reference for the expected results, and that directory's own tests run in the default test run.
 

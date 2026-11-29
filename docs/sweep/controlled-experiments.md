@@ -63,13 +63,13 @@ scorecard = run_sweep(experiments=[experiment], agent_target=my_agent_target, me
 | `task` | The Task, its task-success rule, and the number of Attempts made under each condition. |
 | `agent_configuration` | What identifies the agent under test, such as name, version and model. It is recorded. The sweep does not configure the agent from it. |
 | `starting_state` | `"fresh"` or `"continuing"`. There is no default. |
-| `baseline` | The condition the variation is compared with. |
-| `variation` | The one intended difference from the baseline, or `None` for an experiment with a baseline only. There is no default. A variation declares its `kind`, which says what it changes. |
+| `baseline` | The condition each variation is compared with. |
+| `variation` or `variations` | One intended difference from the baseline, or a list of separate differences. Use only one form. Omit both for a baseline-only experiment. A variation declares its `kind`, which says what it changes. |
 | `controls` | An object with the four controls below. |
 | `write_capable` | Whether the agent or the controls can change anything outside the conversation. There is no default. |
 | `authorized_resources` | The names of the test resources a write-capable experiment may change. Required when `write_capable` is true, and not allowed otherwise. |
 | `read_resources` | Optional. The names of test resources the experiment reads and does not change, including shared dependencies. Any experiment, read-only ones included, may declare them; they grant no authority to change anything. Recorded in the scorecard when declared. |
-| `prompt_variants` | The equivalent wordings of the Task's prompt that you supply or approve. Required when the variation is of the kind `"prompt"`, and not allowed otherwise. |
+| `prompt_variants` | The equivalent wordings of the Task's prompt that you supply or approve. Required when a variation is of the kind `"prompt"`, and not allowed otherwise. |
 
 An experiment that leaves one of these out, or declares one that cannot be used, is rejected when it is created. A sweep is rejected before any Attempt is made when two experiments have the same identity, when a Task is declared more than once, or when two Attempts would get the same identity.
 
@@ -77,7 +77,7 @@ The `parameters` of a condition, the `agent_configuration` and the `observations
 
 ### The kind of a variation
 
-A variation declares what it changes with `kind`. A metric that compares a variation with the baseline uses only the experiments whose variation is of its own kind, and their Attempts under both conditions.
+A variation declares what it changes with `kind`. A metric that compares a variation with the baseline uses only the experiments that declare its kind, and their Attempts under the baseline and variations of that kind.
 
 | `kind` | The variation | Compared by |
 | --- | --- | --- |
@@ -87,7 +87,7 @@ A variation declares what it changes with `kind`. A metric that compares a varia
 
 The baseline declares no kind. A variation may leave its kind out: its Attempts are made and recorded, and no metric compares them with the baseline. A kind that is not in this table is rejected.
 
-An experiment has one variation and a variation has one kind, so a fault, another presentation and another wording are never combined in one condition. Each is an experiment of its own. The sweep generates none of them:
+An experiment can declare several separate variations with `variations=[fault, environment, prompt]` instead of `variation=...`. They share the one baseline, and their condition identities must be distinct. A variation has one kind, so a fault, another presentation and another wording are not combined in one condition. Variations of the same kind contribute their Attempts to that kind's comparison. The sweep generates none of them:
 
 - **Fault and environment**: your apply control puts the variation in place, and your verify control shows that it occurred. An environment variation declares its transformation in `parameters`, and is rejected without them.
 - **Prompt**: the experiment declares its `prompt_variants`, and the sweep gives the agent target the exact text of each as the prompt of the Attempt. The parameters of a prompt variation must equal those of the baseline, so that your controls apply the same thing under both conditions.
@@ -126,7 +126,7 @@ experiment = Experiment(
 
 A prompt variant has an identity, its exact `text`, and its `source`, which says where the wording comes from and who holds it to be equivalent. The Task is attempted `attempts` times under its own prompt and `attempts` times under each variant, and the Task's task-success rule judges every Attempt. Each Attempt under a variant records it.
 
-A prompt variation without prompt variants is rejected, and so are prompt variants declared with another kind of variation or with none, two variants with one identity, and a variant whose text equals the Task's own prompt or the text of another variant.
+A prompt variation without prompt variants is rejected, and so are prompt variants declared without any prompt variation, two variants with one identity, and a variant whose text equals the Task's own prompt or the text of another variant. If several prompt variations are declared, each uses the same declared prompt variants.
 
 ## The four controls
 
@@ -136,7 +136,7 @@ For one Attempt the sweep does this, in this order:
 2. `apply_condition`: put the intended condition in place. It is invoked for the baseline too.
 3. The agent is invoked and the task-success rule decides the task outcome.
 4. `verify_condition`: report, from evidence, whether the intended condition occurred.
-5. When a selected metric uses confidence, the agent is asked for its confidence rating in a separate request. It is not asked when the Attempt did not complete: the setup failed, the invocation failed, timed out or was cancelled, or the condition was not met. See [how the confidence rating is collected](../brier_based_score/readme.md#how-the-confidence-rating-is-collected).
+5. When a selected metric uses confidence, the agent is asked for its confidence rating in a separate request after a completed baseline Attempt. It is not asked under a variation or when the Attempt did not complete. See [how the confidence rating is collected](../brier_based_score/readme.md#how-the-confidence-rating-is-collected).
 6. `clean_up`: restore the test setup.
 
 Each control receives one argument with these attributes:
@@ -177,18 +177,19 @@ State continues only when you declare `continuing`. A sweep does not accept a Ta
 
 ## When a control fails
 
-Each of these is an execution status of the Attempt, with the reason in `execution_error`. None of them is a task failure: an Evaluator leaves out every Attempt whose execution status is not `completed` and counts it with a reason.
+These are execution statuses of the Attempt, with the reason in `execution_error`. None has a task outcome. Evaluators exclude them except that fault robustness counts a positively identified terminal agent-run failure as unsuccessful under a verified fault.
 
 | Execution status | When | Agent invoked | Evidence kept |
 | --- | --- | --- | --- |
 | `setup_failed` | `prepare_state` or `apply_condition` raised. | No | The reason and the controls that were invoked. |
 | `condition_not_met` | `verify_condition` reported `met=False`, raised, or returned no `ObservedCondition`. | Yes | The task outcome, the observed condition when there is one, and the reason. |
-| `cleanup_failed` | `clean_up` raised after an Attempt that had completed. | Yes | The task outcome, the observed condition, the confidence rating when the agent was asked for one, and the reason. |
 | `failed` | The invocation of the agent raised. | Yes, without a response | The reason, and the observed condition: `verify_condition` is still invoked. |
 
-An Attempt keeps the status of the first thing that went wrong. If `clean_up` then fails as well, that failure is in the Attempt's `lifecycle`.
+If `clean_up` fails, the failure is recorded in the Attempt's `lifecycle` and stops the experiment. A completed Attempt stays completed and its evidence remains scoreable; the scorecard is partial even when clean-up failed after the final planned Attempt. Historical `cleanup_failed` records remain readable.
 
 `clean_up` is invoked after a failure too, so it must cope with state that was only partly prepared.
+
+If a task-success rule, violation assessor, or action recorder raises, the Attempt keeps its invocation and any other evidence. The error is recorded against the affected evidence, the condition is verified, and cleanup runs. The sweep continues and the scorecard is partial. An invalid callback return instead stops the sweep after verification and cleanup, retaining the Attempt when an artifact directory is supplied.
 
 ### What stops, and what continues
 
@@ -196,16 +197,16 @@ An Attempt keeps the status of the first thing that went wrong. If `clean_up` th
 - **`prepare_state` fails under `continuing`.** The later Attempts of that experiment are not made, because they would continue from state that was never prepared. `clean_up` is invoked. Other experiments continue.
 - **`prepare_state` fails under `fresh`.** Only that Attempt has a failed setup. The next Attempt prepares its own state.
 
-An experiment whose Attempts were not all made because of a control has the execution status `stopped`, with the reason and the number of Attempts planned and recorded. Attempts that were not made do not appear as Attempts. The scorecard is then partial and names them under `missing`.
+An experiment stopped by a control has the execution status `stopped`, with the reason and the number of Attempts planned and recorded, even if cleanup failed after its final Attempt. Attempts that were not made do not appear as Attempts. The scorecard is then partial and names what is missing under `missing`.
 
 ### Limits, retries and cancellation
 
 The Task of an experiment carries its [execution limits](execution-limits.md), and they are the limits of the experiment: a time limit for one invocation, a time limit for all its Attempts under both conditions together, every prompt variant included, and a number of retries. A sweep can also be cancelled.
 
 - An invocation that timed out or was cancelled is an execution status of the Attempt, `timed_out` or `cancelled`. `verify_condition` and `clean_up` are still invoked for it, as for an invocation that failed.
-- Only an invocation of the agent that failed or timed out is retried. An Attempt with a failed control is not.
+- An invocation that failed or timed out may be retried, except for a positively identified terminal agent-run failure. An Attempt with a failed control is not retried.
 - When the total time limit is reached or the sweep is cancelled, the later Attempts of the experiment are not made, and the experiment has the execution status `timed_out` or `cancelled`. `clean_up` is still invoked: under `continuing`, after the last Attempt that was made.
-- Experiments and their Attempts run one after another, whatever concurrency allowance the sweep records.
+- Experiments and their Attempts run one after another; a concurrency allowance above 1 is rejected.
 
 ## What the scorecard records
 
@@ -281,10 +282,12 @@ When an Evaluator needs Attempts that are made differently from another's, the e
 
 `attempt_set`, `limits` and `execution` are described in [execution limits and partial scorecards](execution-limits.md#one-record-of-what-was-planned-and-what-was-made). New sweeps leave `tasks_without_experiment` empty; it is retained for earlier scorecards.
 
+An experiment declared with `variations` records the separate conditions in a `variations` list; its `variation` field is `null`. A single `variation` is recorded as above, preserving the existing shape.
+
 ## Limits in this version
 
 - Attempts under a variation are used only by the metric that compares that kind of variation with the baseline. Every other metric scores Attempts under the baseline only. Each metric's `attempts_used` in the scorecard lists the Attempts its Evaluator was given. An Evaluator of such a metric that is called on its own, with the Attempts of a whole experiment, leaves the Attempts under the variation out itself and counts them, so it gives the value the sweep gives.
-- A Task can be declared in one experiment only, so that Attempts made under different declarations are never mixed in one Task's evidence. To attempt the same work under a second variation, declare a second Task for it. Measuring fault, environment and prompt robustness for the same work therefore takes three experiments, each with a Task of its own that has the same prompt and task-success rule and its own task identity. A metric that is scored on baseline Attempts then counts them as three Tasks.
+- A Task can be declared in one experiment only, so that Attempts made under different declarations are never mixed in one Task's evidence. Declare separate variations in that experiment to share its baseline.
 - Every prompt variant is attempted as often as the baseline. The number of Attempts cannot be set per variant.
 - A prompt variant is the text that starts an Attempt. Later turns of a conversation are not varied.
-- If a task-success rule returns something that is neither a `TaskOutcome` nor [`NO_TASK_OUTCOME_YET`](late-and-corrected-outcomes.md#leaving-an-outcome-open-during-the-sweep), the sweep stops with an error and does not invoke `clean_up`.
+- If a task-success rule returns something that is neither a `TaskOutcome` nor [`NO_TASK_OUTCOME_YET`](late-and-corrected-outcomes.md#leaving-an-outcome-open-during-the-sweep), the sweep verifies and cleans up before stopping with an error.

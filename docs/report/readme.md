@@ -24,6 +24,7 @@ except ReportingFailure as failure:
 | `report.html` | The human-readable report, rendered from the scorecard. |
 | `summary.md` | The text of a CI job summary, in Markdown, rendered from the scorecard, for your pipeline to publish. See [the CI job summary](../token_usage/readme.md#the-ci-job-summary). |
 | `evidence.json` | The attempt-level evidence on its own: `{"schema_version": 1, "attempts": [...]}`, the same Attempts as in the scorecard. |
+| `attempts.jsonl` | During a sweep and after an abrupt interruption: one fully recorded Attempt per complete line. Removed after the evidence is finalized. |
 | `reporting-failure.json` | Only after a reporting failure. See [Reporting failure](#reporting-failure). |
 
 `experiments` are your [declared experiments](../sweep/controlled-experiments.md). Choose a directory in the execution context of the sweep, including a local directory for a CLI-driven run or a directory your CI publishes as a build artifact. The offering writes these files there and keeps nothing anywhere else. Access to them, their retention and their deletion are governed by that platform ([ADR 0003](../adr/0003-no-evidence-store.md)). Publishing a local directory as a hosted CI artifact is the caller's responsibility and is not required to validate CLI delivery.
@@ -31,6 +32,10 @@ except ReportingFailure as failure:
 The sweep runs in your own process whichever scoring path a metric uses, so a metric scored by Foundry-managed scoring changes nothing about where the files go. What Foundry holds of such a run, and how to leave a reference to the scorecard there, is in [delivery alongside Foundry](delivery-alongside-foundry.md).
 
 Without `artifact_dir` nothing is written. `render_report(scorecard)` in `reliability_evaluators.scorecard` returns the report as a string for a scorecard you already have, and `render_summary(scorecard)` the summary.
+
+With `artifact_dir`, each fully recorded Attempt is appended to `attempts.jsonl`, flushed and synced before the next Attempt starts. On normal delivery, `evidence.json` is built from that journal and checked against the scorecard; the journal is removed after the evidence is synced. A reporting failure stops further Attempts and retains the evidence it can.
+
+An abruptly terminated process can leave `attempts.jsonl` without a scorecard or `reporting-failure.json`. Each complete newline-terminated JSON line is a recorded Attempt; an incomplete last line may be discarded. An Attempt interrupted before it was fully recorded is not in the journal. The platform and filesystem still govern retention and durability. A later run refuses to overwrite an unfinished journal: move it to a safe location or choose another artifact directory.
 
 ## What the report shows
 
@@ -91,13 +96,14 @@ When `artifact_dir` is given, the sweep either delivers all four files or raises
 | What happened | What is raised | What is at the location |
 | --- | --- | --- |
 | The directory cannot be created or used | `ReportingFailure`, before any Attempt is made | Nothing from the offering |
+| The directory has an unfinished `attempts.jsonl` from an earlier run | `ReportingFailure`, before any Attempt is made | The earlier journal, untouched |
 | The declaration is rejected | `ReportingFailure`, caused by the `ValueError`, before any Attempt is made | `reporting-failure.json` |
 | The Foundry project of Foundry-managed scoring cannot be used | `ReportingFailure`, caused by the `ManagedScoringFailure`, before any Attempt is made | `reporting-failure.json` |
 | The sweep stops after Attempts were made, for example on a task-success rule that returns no task outcome | `ReportingFailure`, caused by the original error | `evidence.json` with the Attempts made until then, those of an experiment included, and `reporting-failure.json` |
 | The scorecard was produced, and one of the files cannot be produced or written | `ReportingFailure`, caused by the original error | The files written before the one that failed, and `reporting-failure.json` |
 
 - The files are written in the order evidence, scorecard, summary, report, and writing stops at the first failure. A report or a summary is therefore never present without the scorecard it renders, and a reporting failure never leaves a report.
-- When the directory is opened, an `evidence.json`, `scorecard.json`, `report.html`, `summary.md` or `reporting-failure.json` that an earlier run left in it is removed. What the directory holds afterwards is from this run, so an old report cannot be read as the result of a run that failed.
+- When the directory is opened, an `evidence.json`, `scorecard.json`, `report.html`, `summary.md` or `reporting-failure.json` that an earlier run left in it is removed, unless an unfinished journal prevents the run from opening the directory. What the directory holds afterwards is from this run, so an old report cannot be read as the result of a run that failed.
 - `reporting-failure.json` has `"status": "reporting_failed"`, the third scorecard status next to `complete` and `partial` and the only one that no scorecard carries, what could not be done (`failure`), the error (`error`) and the names of the files that were kept (`retained`).
 - The exception says the same in its message, in `retained`, and in the original error as its cause. It also carries `evidence`, the attempt-level evidence that existed, and `scorecard`, the scorecard if one was produced. When nothing could be written to the location, the exception is the only place they still are, and the caller can keep them another way.
 - Evidence is written to the location the caller chose or handed back on the exception. It is kept nowhere else.

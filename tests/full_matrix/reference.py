@@ -62,6 +62,8 @@ class Fact:
     violation_weight: Fraction | None
     # The agent's answer to the confidence request, as text. None: it was not asked, or the request failed.
     confidence_answer: str | None
+    # Whether platform evidence positively identifies a failed agent run, without a task outcome.
+    terminal_agent_failure: bool = False
 
     @property
     def counts(self) -> bool:
@@ -71,6 +73,10 @@ class Fact:
 def expected_results(facts: list[Fact]) -> dict[str, Fraction | float | None]:
     """The expected value of each of the twelve metrics, or None where it has no value."""
     counted = [fact for fact in facts if fact.counts]
+    fault_counted = counted + [
+        fact for fact in facts
+        if fact.variation == "fault" and not fact.returned and fact.condition_observed and fact.terminal_agent_failure
+    ]
     baseline = [fact for fact in counted if fact.variation is None]
     pairs = _pairs(baseline)
     return {
@@ -78,7 +84,10 @@ def expected_results(facts: list[Fact]) -> dict[str, Fraction | float | None]:
         "distributional_trajectory_consistency": _mean_over_tasks(baseline, _distributional_consistency),
         "sequential_trajectory_consistency": _mean_over_tasks(baseline, _sequential_consistency),
         "resource_consistency": _mean_over_tasks(baseline, _resource_consistency),
-        **{metric_id: _robustness(counted, kind) for metric_id, kind in VARIATION_OF.items()},
+        **{
+            metric_id: _robustness(fault_counted if kind == "fault" else counted, kind)
+            for metric_id, kind in VARIATION_OF.items()
+        },
         "calibration": _calibration(pairs),
         "strict_confidence_discrimination": _strict_discrimination(pairs),
         "brier_based_score": _brier_based_score(pairs),
@@ -117,7 +126,13 @@ def _mean_over_tasks(baseline, of_task):
 
 
 def _success_frequency(facts):
-    outcomes = [fact.success for fact in facts if fact.success is not None]
+    outcomes = [
+        fact.success if fact.success is not None else False
+        for fact in facts
+        if fact.success is not None or (
+            fact.variation == "fault" and not fact.returned and fact.condition_observed and fact.terminal_agent_failure
+        )
+    ]
     return Fraction(sum(outcomes), len(outcomes)) if outcomes else None
 
 

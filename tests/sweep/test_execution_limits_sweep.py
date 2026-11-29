@@ -9,6 +9,7 @@ import json
 
 import pytest
 
+from reliability_evaluators.agent_target import InvocationFailed
 from reliability_evaluators.evidence import ActionEvent, OperationalConstraint, TaskOutcome, ViolationAssessment
 from reliability_evaluators.scorecard import AcceptanceCriterion, CustomerAssessment
 from reliability_evaluators.sweep import (
@@ -138,6 +139,30 @@ def test_an_attempt_that_reaches_its_time_limit_is_timed_out_and_not_a_task_fail
     assert outcome_consistency["counts"]["attempts"]["excluded"] == [
         {"reason": "execution status is not completed", "count": 1, "ids": ["close/baseline/attempt-2"]},
     ]
+
+
+def test_a_terminal_agent_failure_reported_after_the_time_limit_is_not_retried_or_scored():
+    target = FakeAgentTarget(
+        {"close": [taking(45, "error"), "success"]},
+        invocation_errors={
+            "close/baseline/attempt-1": InvocationFailed("agent run failed", terminal_agent_failure=True)
+        },
+        honours_time_limits=False,
+    )
+    task = Task(
+        task_id="close", prompt="Close the item.", success_rule=always_succeeds, attempts=1,
+        limits=ExecutionLimits(attempt_timeout_seconds=30, max_retries=2),
+    )
+
+    scorecard = run_sweep(
+        experiments=fake_baseline_experiments([task]), agent_target=target,
+        metrics=["outcome_consistency"], clock=target.clock,
+    )
+
+    assert len(scorecard["attempts"]) == 1
+    assert scorecard["attempts"][0]["execution_status"] == "timed_out"
+    assert scorecard["attempts"][0]["terminal_agent_failure"] is True
+    assert scorecard["attempts"][0]["task_outcome"] is None
 
 
 @pytest.mark.parametrize(
@@ -719,23 +744,18 @@ def test_attempts_run_one_after_another_by_default_and_the_scorecard_says_so():
     assert scorecard["attempts"][0]["execution_error"] == "ConnectionError: no other invocation was in flight"
 
 
-def test_a_concurrency_allowance_is_recorded_but_experiments_still_run_sequentially():
-    # The agent only answers when two invocations are in flight at once, which never happens.
-    scorecard = run_sweep(
-        experiments=fake_baseline_experiments(two_tasks_of_two_attempts()),
-        agent_target=MeetingAgentTarget(wait_seconds=0.05),
-        metrics=["outcome_consistency"],
-        max_concurrent_attempts=2,
-    )
+def test_concurrency_is_rejected_before_any_attempt_is_invoked():
+    agent = FakeAgentTarget({"close": ["success"] * 2, "archive": ["success"] * 2})
 
-    assert scorecard["concurrency"] == {"mode": "concurrent", "max_concurrent_attempts": 2}
-    assert [(entry["attempt_id"], entry["execution_status"]) for entry in scorecard["attempts"]] == [
-        ("close/baseline/attempt-1", "failed"),
-        ("close/baseline/attempt-2", "failed"),
-        ("archive/baseline/attempt-1", "failed"),
-        ("archive/baseline/attempt-2", "failed"),
-    ]
-    assert scorecard["status"] == "partial"
+    with pytest.raises(ValueError, match="max_concurrent_attempts"):
+        run_sweep(
+            experiments=fake_baseline_experiments(two_tasks_of_two_attempts()),
+            agent_target=agent,
+            metrics=["outcome_consistency"],
+            max_concurrent_attempts=2,
+        )
+
+    assert agent.service_state == {}
 
 
 @pytest.mark.parametrize(
@@ -759,7 +779,7 @@ def test_limits_that_are_not_execution_limits_are_rejected_when_the_task_is_decl
         Task(task_id="close", prompt="Close it.", success_rule=always_succeeds, attempts=2, limits={"max_retries": 1})
 
 
-@pytest.mark.parametrize("declared", [0, 1.5, True])
+@pytest.mark.parametrize("declared", [0, 1.5, True, 2, 4])
 def test_a_concurrency_that_cannot_be_applied_is_rejected(declared):
     with pytest.raises(ValueError, match="max_concurrent_attempts"):
         run_sweep(

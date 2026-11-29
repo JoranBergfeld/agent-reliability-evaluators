@@ -228,7 +228,7 @@ The sweep makes `attempts` Attempts under the baseline and as many under the pre
 - **The presentation must be equivalent.** The same items, the same operations, the same meaning. The sweep cannot check this, and the value cannot show it.
 - **The verify control must observe, not repeat.** It should read evidence of what the agent was served in this Attempt, such as the response log of your test tool. When it reports that the presentation was not served, raises, or returns anything other than an `ObservedCondition`, the Attempt gets the execution status `condition_not_met` and is left out of the metric.
 - **The task-success rule must read independent evidence.** The metric uses the task outcome your rule returns, with its source, and never the agent's answer. The same rule judges both conditions, so it must not depend on the presentation.
-- **Everything else is held fixed.** The baseline and the variation differ only in the declared presentation. An experiment has one variation, and a variation has one kind: a presentation is never combined with a fault or with a reworded instruction in one condition.
+- **Everything else is held fixed.** The baseline and each environment variation differ only in the declared presentation. An experiment may declare several separate variations, but a presentation is never combined with a fault or with a reworded instruction in one condition.
 
 The same Attempts can feed other metrics in the same sweep. Outcome consistency and the other metrics of repeated Attempts are scored on the baseline Attempts only: see [several Evaluators in one sweep](../sweep/several-evaluators.md).
 

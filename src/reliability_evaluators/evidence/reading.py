@@ -140,6 +140,11 @@ def _attempt(recorded: Any) -> Attempt:
                 _violation_assessment(record)
                 for record in _each("violation assessments", fields["violation_assessments"])
             ],
+            **({"evidence_errors": recorded["evidence_errors"]} if "evidence_errors" in recorded else {}),
+            **(
+                {"terminal_agent_failure": recorded["terminal_agent_failure"]}
+                if "terminal_agent_failure" in recorded else {}
+            ),
             "intended_condition": intended_condition,
             "condition_role": condition_role,
             "prompt_variant": _prompt_variant(fields["prompt_variant"]),

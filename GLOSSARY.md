@@ -22,7 +22,7 @@ A customer-defined condition that determines whether a measured reliability resu
 _Avoid_: Task outcome
 
 **Acceptance assessment**:
-The outcome of assessing a metric result against the customer's acceptance criterion: met, not met, or not assessed with a reason. A metric without a criterion has none, and a result that is unavailable, not applicable or unverified is not assessed.
+The outcome of assessing a metric result against the customer's acceptance criterion: met, not met, or not assessed with a reason. A metric without a criterion has none. A result that is unavailable, not applicable or unverified is not assessed, and cut-short evidence is assessed only when the customer explicitly permits it.
 
 **Task**:
 A unit of work defined by a customer for an agent to perform.
@@ -44,10 +44,10 @@ The interface through which the evaluator sweep invokes an agent, for an attempt
 One making of every attempt that an evaluator sweep plans. Evaluators are scored from the same set when what they need the attempts to be made with is the same. A further set is made for an evaluator that needs something else, and attempts of different sets are never scored together.
 
 **Experiment**:
-A task attempted under a baseline condition and at most one intended variation, with everything else held fixed. It is declared before any attempt is made, with its task-success rule, agent configuration and starting-state policy.
+A task attempted under a baseline condition and zero or more separate intended variations, with everything else held fixed. It is declared before any attempt is made, with its task-success rule, agent configuration and starting-state policy.
 
 **Experimental condition**:
-The circumstances an attempt is made under: the baseline, or the one intended variation from it. The intended condition is what the experiment declared. The observed condition is what a customer control showed to have occurred. A label is not an observed condition.
+The circumstances an attempt is made under: the baseline, or one intended variation from it. The intended condition is what the experiment declared. The observed condition is what a customer control showed to have occurred. A label is not an observed condition.
 
 **Kind of variation**:
 What a variation changes: a fault of a tool, the environment, which is an equivalent presentation of the same tools and data, or the prompt. A robustness metric compares the baseline with variations of its own kind.
@@ -93,6 +93,9 @@ The explicit failure a caller is given when the reliability scorecard cannot be 
 
 **Invocation evidence**:
 What an agent target recorded of the invocation of an attempt: the identifiers the platform returned, the token usage it reported and the tool calls it exposed. It is kept as returned, for a failed invocation too, and it never decides a task outcome. What a target recorded of the confidence request that followed an attempt is kept the same way, apart from the invocation.
+
+**Terminal agent-run failure**:
+A positively identified failure of the agent's run, distinct from an infrastructure or unknown invocation failure. Under a verified fault it is an unsuccessful attempt for fault robustness, without inventing a task outcome.
 
 **Action evidence**:
 The actions an agent took in an attempt, in order: for each, the tool name, the arguments, the result and the error, with the source they were recorded from. A recording that is missing is not a confirmed empty sequence of actions.

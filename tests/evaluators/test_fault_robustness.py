@@ -151,6 +151,39 @@ NOT_VERIFIED = "no observed condition shows that the intended condition occurred
 NOT_COMPLETED = "execution status is not completed"
 
 
+def test_terminal_agent_failures_count_under_a_verified_fault():
+    baseline = attempts("close", BASELINE, [1, 1, 1, 1])
+    faulted = attempts("close", TOOL_FAULT, [1, 1, 1, 1])
+    for index in range(3):
+        faulted[index] = replace(
+            faulted[index], execution_status="failed", execution_error="agent run ended in error",
+            terminal_agent_failure=True, task_outcome=None,
+        )
+
+    result = fault_robustness.evaluate(group_by_task(baseline + faulted))
+
+    assert result.value == 0.25
+    assert result.counts["fault_attempts"].valid == 4
+    assert result.details["fault"]["successes"] == 1
+
+
+@pytest.mark.parametrize(("observed", "reason"), [(None, NOT_VERIFIED), (NOT_OBSERVED, CONDITION_DIFFERS)])
+def test_a_terminal_agent_failure_without_a_verified_fault_is_not_scored(observed, reason):
+    baseline = attempts("close", BASELINE, [1, 1])
+    faulted = attempts("close", TOOL_FAULT, [1, 1])
+    faulted[0] = replace(
+        faulted[0], execution_status="failed", execution_error="agent run ended in error",
+        terminal_agent_failure=True, task_outcome=None, observed_condition=observed,
+    )
+
+    result = fault_robustness.evaluate(group_by_task(baseline + faulted))
+
+    assert result.value == 1
+    assert result.counts["fault_attempts"].to_dict()["excluded"] == [
+        {"reason": reason, "count": 1, "ids": ["close/update-fails/attempt-1"]}
+    ]
+
+
 def test_a_fault_label_alone_is_not_evidence_that_the_fault_occurred():
     # Baseline 4/4 = 1. Four Attempts were intended to run under the fault:
     #   1 succeeded, and nothing was observed about its condition: the label is all there is;
