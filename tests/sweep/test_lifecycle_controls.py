@@ -584,7 +584,7 @@ def test_a_clean_up_that_fails_after_the_last_attempt_still_stops_the_experiment
     assert execution(scorecard, "tidy-item")["attempts_recorded"] == 0
 
 
-def test_failed_cleanup_in_a_concurrent_batch_stops_shared_resources_but_not_independent_experiments():
+def test_failed_cleanup_stops_shared_resources_but_not_unrelated_experiments_with_a_concurrency_allowance():
     fixture = Fixture(
         task_ids=("add", "archive", "tidy", "finish"),
         failures={("clean_up", "add-item/baseline/attempt-1"): "the list could not be deleted"},

@@ -87,16 +87,12 @@ def run_sweep(
     starting-state policy and customer controls. The sweep invokes those controls around
     every Attempt and never assumes that the agent target resets conversation or external state.
 
-    Attempts run one after another by default. With `max_concurrent_attempts` above 1,
-    experiments run concurrently when none changes a test resource that another names in
-    its authorized or read resources, while Attempts within each experiment remain
-    sequential. An experiment that reads or changes a resource another changes waits for
-    it to finish and is not started if that resource was not restored. Read-only
-    experiments never overlap with writable experiments, and unrelated experiments, the
-    read-only ones included, continue after a resource was left unrestored.
-    The agent target, controls, task-success rules, evidence recorders and clock may be
-    called from several threads and must be safe for that. Shared state and timing are the
-    caller's to control.
+    Experiments and their Attempts always run one after another. An experiment that reads
+    or changes a resource an earlier experiment failed to restore is not started.
+    Unrelated experiments, the read-only ones included, continue.
+
+    `max_concurrent_attempts` is retained as a recorded allowance for compatibility with
+    earlier task-only sweeps. It does not make experiments concurrent.
 
     Every Task has its own execution limits. A planned
     Attempt whose invocation failed or timed out is made again while it has retries left.
@@ -256,7 +252,6 @@ def _sweep(
             attempts,
             unrestored,
             set_number,
-            max_concurrent_attempts,
         )
         made.append((attempts[first:], executions))
     # Each Evaluator with the evidence it is calculated from and where its Attempts were cut short.

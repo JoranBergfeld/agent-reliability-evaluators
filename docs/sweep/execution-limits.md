@@ -108,7 +108,7 @@ The sweep asks before every Attempt and every retry. Once the answer is `True`, 
 
 ## Concurrency
 
-Attempts run one after another, experiment by experiment, unless you declare otherwise:
+Experiments and their Attempts always run one after another. `max_concurrent_attempts` is retained as a recorded allowance for compatibility with earlier task-only sweeps, not a count of experiments or a request to run experiments concurrently:
 
 ```python
 scorecard = run_sweep(
@@ -116,17 +116,15 @@ scorecard = run_sweep(
 )
 ```
 
-Then up to four independent experiments can be in flight at once. Experiments run together only when none of them changes a resource that another names in its `authorized_resources` or `read_resources`; name every resource an experiment reads in `read_resources`, using the same name for a shared resource. Read-only experiments can run alongside each other, also when they read the same resource, but never overlap writable experiments. The agent target, controls, task-success rules, violation assessors, action recorder and clock can be called from several threads and must be safe for that. Attempts that overlap can disturb shared state and timing measurements. Controlling that is yours.
+This sweep still runs sequentially. A later experiment is not started if an earlier experiment failed to restore a resource it names in `authorized_resources` or `read_resources`. Experiments that do not name the unrestored resource continue, read-only ones included.
 
-The Attempts of an experiment always run one after another. A later experiment waits for an earlier experiment that changes a resource it reads or changes; it is not started if that resource was not restored. Experiments that do not name the unrestored resource continue, read-only ones included.
-
-The scorecard records what was declared:
+The scorecard records the allowance that was declared, not observed parallelism:
 
 ```json
 "concurrency": {"mode": "concurrent", "max_concurrent_attempts": 4}
 ```
 
-Without the declaration it records `"mode": "sequential"` and `"max_concurrent_attempts": 1`. The Attempts are listed in the order they were planned in both cases.
+Without the declaration it records `"mode": "sequential"` and `"max_concurrent_attempts": 1`. Earlier task-only sweeps could use the allowance for concurrent Attempts; their records remain unchanged during recalculation. New sweeps accept only experiments, whose Attempts are made and listed in declaration order at every allowance.
 
 ## What the scorecard says
 
@@ -256,7 +254,7 @@ The specification leaves these open. They are stated so that you can disagree wi
 - **`retried` replaces the status, not the Attempt.** A retried Attempt reads `retried`. Whether it had failed or timed out is in its `execution_error`.
 - **A retry follows the starting-state policy and adds nothing to it.** Fresh state is prepared again. Continuing state continues.
 - **Only an invocation of the agent is retried.** A failed customer control is not.
-- **Concurrency is across independent experiments.** The Attempts of an experiment are never in flight together.
+- **Experiments run sequentially.** Every Attempt and its controls finish before the next starts, including across experiments. The recorded concurrency allowance does not change that.
 - **A scorecard is partial as soon as one planned Attempt has no completed execution.** This holds even when every metric could still be calculated. It is also partial when Foundry-managed scoring gave no result for a selected metric, even when every Attempt completed.
 - **A metric without a result has no metric state.** Execution status is separate from metric state, so an execution failure is shown as `state: null` with `execution_failure`, not as a fifth state.
 - **A metric loses its result only when its Attempts were cut short.** Where every planned Attempt was made and some completed, the Evaluator's own result stands, an unavailable measurement included: only the Evaluator knows whether the Attempts it left out could have changed it. Conditional harm severity with no observed violation stays unavailable when one Attempt of several failed to execute.

@@ -283,8 +283,10 @@ def build_scorecard(
     evidence that was collected. A metric whose scoring failed has none: it is listed in
     `missing` with its execution error, and every other metric keeps its own.
 
-    `max_concurrent_attempts` is the maximum number of independent experiments the sweep
-    allowed in flight at once; 1 means they ran one after another.
+    `max_concurrent_attempts` records the declared allowance of Attempts in flight at once,
+    not an experiment count or observed parallelism. Experiments always run sequentially.
+    Earlier task-only sweeps could use this allowance for concurrent Attempts; their
+    declaration is preserved during recalculation.
 
     `token_usage` reports what the Attempts, their confidence follow-ups, the scoring of
     each selected metric and the preparation in `preparation_usage` used, in tokens. It is

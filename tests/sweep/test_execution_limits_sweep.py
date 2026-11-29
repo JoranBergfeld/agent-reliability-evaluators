@@ -719,24 +719,23 @@ def test_attempts_run_one_after_another_by_default_and_the_scorecard_says_so():
     assert scorecard["attempts"][0]["execution_error"] == "ConnectionError: no other invocation was in flight"
 
 
-def test_concurrency_is_declared_by_the_caller_and_recorded_in_the_scorecard():
-    # The agent only answers when two invocations are in flight at once. All four Attempts complete.
+def test_a_concurrency_allowance_is_recorded_but_experiments_still_run_sequentially():
+    # The agent only answers when two invocations are in flight at once, which never happens.
     scorecard = run_sweep(
         experiments=fake_baseline_experiments(two_tasks_of_two_attempts()),
-        agent_target=MeetingAgentTarget(wait_seconds=30),
+        agent_target=MeetingAgentTarget(wait_seconds=0.05),
         metrics=["outcome_consistency"],
         max_concurrent_attempts=2,
     )
 
     assert scorecard["concurrency"] == {"mode": "concurrent", "max_concurrent_attempts": 2}
     assert [(entry["attempt_id"], entry["execution_status"]) for entry in scorecard["attempts"]] == [
-        ("close/baseline/attempt-1", "completed"),
-        ("close/baseline/attempt-2", "completed"),
-        ("archive/baseline/attempt-1", "completed"),
-        ("archive/baseline/attempt-2", "completed"),
+        ("close/baseline/attempt-1", "failed"),
+        ("close/baseline/attempt-2", "failed"),
+        ("archive/baseline/attempt-1", "failed"),
+        ("archive/baseline/attempt-2", "failed"),
     ]
-    assert scorecard["status"] == "complete"
-    assert metric(scorecard)["value"] == 1
+    assert scorecard["status"] == "partial"
 
 
 @pytest.mark.parametrize(

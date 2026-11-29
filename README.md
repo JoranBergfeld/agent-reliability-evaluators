@@ -88,7 +88,7 @@ print(to_json(scorecard))
 
 An Evaluator can also be called on its own, without a sweep: see the metric's documentation. The two trajectory metrics also need a declared source of action evidence and an action-type mapping, which have no default. Each robustness metric needs an experiment that declares a variation of its kind: a fault, an environment variation, or a prompt variation with its prompt variants.
 
-Attempt counts and execution limits are yours to set per Task in an experiment. Timeouts, cancellations and retries stay visible and are never scored as task failures, concurrency is opt-in, and a sweep that stops early still returns a scorecard that says it is partial: see [`docs/sweep/execution-limits.md`](docs/sweep/execution-limits.md).
+Attempt counts and execution limits are yours to set per Task in an experiment. Experiments and their Attempts run sequentially. Timeouts, cancellations and retries stay visible and are never scored as task failures, and a sweep that stops early still returns a scorecard that says it is partial: see [`docs/sweep/execution-limits.md`](docs/sweep/execution-limits.md).
 
 ## Where things are
 

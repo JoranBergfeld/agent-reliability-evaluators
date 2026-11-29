@@ -6,7 +6,6 @@ on what the caller finds at the location it chose, and on the failure it is give
 
 import json
 import shutil
-import threading
 
 import pytest
 
@@ -129,41 +128,6 @@ def test_an_experiment_that_stops_the_sweep_keeps_the_evidence_of_the_attempts_i
     assert task_outcomes([kept]) == [completed("add-item/baseline/attempt-1", True)]
     assert (kept["experiment_id"], kept["intended_condition"]["condition_id"]) == ("add-item", "baseline")
     assert raised.value.evidence == [kept]
-
-
-def test_a_failure_during_concurrent_experiments_keeps_the_evidence_from_each_one(tmp_path):
-    archive_finished = threading.Event()
-
-    def success_rule(attempt, response):
-        if attempt.task_id == "archive" and attempt.attempt_id.endswith("attempt-2"):
-            archive_finished.set()
-        if attempt.task_id == "close" and attempt.attempt_id.endswith("attempt-2"):
-            if not archive_finished.wait(timeout=2):
-                raise AssertionError("the independent experiment did not finish")
-            return "not a task outcome"
-        return TaskOutcome(success=True, source=SOURCE)
-
-    tasks = [
-        Task(task_id=task_id, prompt=f"Do {task_id}.", success_rule=success_rule, attempts=2)
-        for task_id in ("close", "archive")
-    ]
-    with pytest.raises(ReportingFailure) as raised:
-        run_sweep(
-            experiments=fake_baseline_experiments(tasks),
-            agent_target=FakeAgentTarget({"close": ["success"] * 2, "archive": ["success"] * 2}),
-            metrics=["outcome_consistency"],
-            max_concurrent_attempts=2,
-            artifact_dir=tmp_path,
-        )
-
-    assert isinstance(raised.value.__cause__, EvidenceError)
-    kept = read_json(tmp_path / "evidence.json")["attempts"]
-    assert task_outcomes(kept) == [
-        completed("close/baseline/attempt-1", True),
-        completed("archive/baseline/attempt-1", True),
-        completed("archive/baseline/attempt-2", True),
-    ]
-    assert raised.value.evidence == kept
 
 
 def test_a_declaration_that_is_rejected_is_a_reporting_failure_when_a_location_was_chosen(tmp_path):

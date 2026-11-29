@@ -205,7 +205,7 @@ The Task of an experiment carries its [execution limits](execution-limits.md), a
 - An invocation that timed out or was cancelled is an execution status of the Attempt, `timed_out` or `cancelled`. `verify_condition` and `clean_up` are still invoked for it, as for an invocation that failed.
 - Only an invocation of the agent that failed or timed out is retried. An Attempt with a failed control is not.
 - When the total time limit is reached or the sweep is cancelled, the later Attempts of the experiment are not made, and the experiment has the execution status `timed_out` or `cancelled`. `clean_up` is still invoked: under `continuing`, after the last Attempt that was made.
-- The Attempts of an experiment run one after another, whatever concurrency the sweep declares.
+- Experiments and their Attempts run one after another, whatever concurrency allowance the sweep records.
 
 ## What the scorecard records
 

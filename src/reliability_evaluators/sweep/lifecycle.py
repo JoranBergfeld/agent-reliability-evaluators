@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from functools import partial
-from typing import Any, Callable, Iterator, Sequence
+from typing import Any, Callable, Sequence
 
 from ..evidence import (
     Attempt,
@@ -50,7 +49,6 @@ def run_experiments(
     attempts: list[Attempt],
     unrestored: dict[str, str] | None = None,
     attempt_set: int = 1,
-    max_concurrent_attempts: int = 1,
 ) -> list[Execution]:
     """Run the experiments in the order declared. Returns what became of the Attempts planned for each.
 
@@ -70,9 +68,7 @@ def run_experiments(
     start under its execution limits and the cancellation of the sweep. `attempt_set` is
     which set of the sweep's Attempts these experiments are run for.
 
-    Up to `max_concurrent_attempts` experiments run at once when none of them changes a
-    test resource another reads or changes. The Attempts of an experiment always run one
-    after another.
+    Experiments and their Attempts always run one after another.
     """
     unrestored = {} if unrestored is None else unrestored
     run_one = partial(
@@ -82,13 +78,7 @@ def run_experiments(
         gate_for=gate_for,
         attempt_set=attempt_set,
     )
-    records = []
-    for batch in _independent_batches(experiments, max_concurrent_attempts):
-        if len(batch) == 1:
-            records.append(run_one(batch[0], attempts, unrestored))
-        else:
-            records.extend(_run_concurrently(batch, run_one, attempts, unrestored))
-    return records
+    return [run_one(experiment, attempts, unrestored) for experiment in experiments]
 
 
 def _run_recorded_experiment(
@@ -123,57 +113,6 @@ def _run_recorded_experiment(
         experiment.task, made, gate, experiment=experiment, stop_reason=stop_reason, attempt_set=attempt_set
     )
 
-
-def _independent_batches(experiments: Sequence[Experiment], limit: int) -> Iterator[list[Experiment]]:
-    """The experiments in order, in batches that may run at once.
-
-    No experiment in a batch changes a test resource that another in it reads or changes.
-    """
-    batch: list[Experiment] = []
-    changed: set[str] = set()
-    used: set[str] = set()
-    for experiment in experiments:
-        changes = set(experiment.authorized_resources)
-        uses = set(experiment.resource_dependencies())
-        if batch and (
-            len(batch) >= limit
-            or changed.intersection(uses)
-            or used.intersection(changes)
-            or experiment.write_capable != batch[0].write_capable
-        ):
-            yield batch
-            batch, changed, used = [], set(), set()
-        batch.append(experiment)
-        changed.update(changes)
-        used.update(uses)
-    if batch:
-        yield batch
-
-
-def _run_concurrently(
-    batch: list[Experiment],
-    run_one: Callable[[Experiment, list[Attempt], dict[str, str]], Execution],
-    attempts: list[Attempt],
-    unrestored: dict[str, str],
-) -> list[Execution]:
-    """Run independent experiments at once, each with its own Attempts and unrestored state, merged after."""
-    pool = ThreadPoolExecutor(max_workers=len(batch))
-    running = []
-    try:
-        for experiment in batch:
-            collected: list[Attempt] = []
-            state = dict(unrestored)
-            running.append((pool.submit(run_one, experiment, collected, state), collected, state))
-        return [future.result() for future, _, _ in running]
-    except BaseException:
-        for future, _, _ in running:
-            future.cancel()
-        raise
-    finally:
-        pool.shutdown(wait=True, cancel_futures=True)
-        for _, collected, state in running:
-            attempts.extend(collected)
-            unrestored.update(state)
 
 def _run_experiment(
     experiment: Experiment,

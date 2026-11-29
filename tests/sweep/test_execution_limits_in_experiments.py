@@ -353,107 +353,6 @@ def test_the_attempts_of_an_experiment_run_one_after_another_whatever_concurrenc
     assert scorecard["concurrency"] == {"mode": "concurrent", "max_concurrent_attempts": 2}
 
 
-def test_independent_experiments_can_run_concurrently_when_declared():
-    experiments = [
-        Experiment(
-            experiment_id=f"{task_id}-item",
-            task=Task(
-                task_id=task_id,
-                prompt=f"Do {task_id}.",
-                success_rule=lambda attempt, response: TaskOutcome(success=True, source=OUTCOME_SOURCE),
-                attempts=2,
-            ),
-            agent_configuration={"agent": "meeting"},
-            starting_state="fresh",
-            baseline=BASELINE,
-            variation=None,
-            controls=NoControls(),
-            write_capable=False,
-        )
-        for task_id in ("close", "archive")
-    ]
-
-    scorecard = run_sweep(
-        experiments=experiments,
-        agent_target=MeetingAgentTarget(wait_seconds=1),
-        metrics=["outcome_consistency"],
-        max_concurrent_attempts=2,
-    )
-
-    assert scorecard["concurrency"] == {"mode": "concurrent", "max_concurrent_attempts": 2}
-    assert [(attempt["attempt_id"], attempt["execution_status"]) for attempt in scorecard["attempts"]] == [
-        ("close-item/baseline/attempt-1", "completed"),
-        ("close-item/baseline/attempt-2", "completed"),
-        ("archive-item/baseline/attempt-1", "completed"),
-        ("archive-item/baseline/attempt-2", "completed"),
-    ]
-    assert scorecard["status"] == "complete"
-    assert metric(scorecard)["value"] == 1
-
-
-def test_a_read_only_experiment_does_not_overlap_a_write_capable_one():
-    # A read-only experiment never overlaps a write-capable one.
-    def experiment(task_id, write_capable):
-        return Experiment(
-            experiment_id=task_id,
-            task=Task(
-                task_id=task_id,
-                prompt=f"Do {task_id}.",
-                success_rule=lambda attempt, response: TaskOutcome(success=True, source=OUTCOME_SOURCE),
-                attempts=1,
-            ),
-            agent_configuration={"agent": "meeting"},
-            starting_state="fresh",
-            baseline=BASELINE,
-            variation=None,
-            controls=NoControls(),
-            write_capable=write_capable,
-            authorized_resources=["shared"] if write_capable else [],
-        )
-
-    read_only = experiment("reader", False)
-    writable = experiment("writer", True)
-    for ordered in ([read_only, writable], [writable, read_only]):
-        scorecard = run_sweep(
-            experiments=ordered,
-            agent_target=MeetingAgentTarget(wait_seconds=0.1),
-            metrics=["outcome_consistency"],
-            max_concurrent_attempts=2,
-        )
-        assert [attempt["execution_status"] for attempt in scorecard["attempts"]] == ["failed", "failed"]
-
-
-def test_experiments_that_share_a_resource_do_not_overlap():
-    experiments = [
-        Experiment(
-            experiment_id=task_id,
-            task=Task(
-                task_id=task_id,
-                prompt=f"Do {task_id}.",
-                success_rule=lambda attempt, response: TaskOutcome(success=True, source=OUTCOME_SOURCE),
-                attempts=1,
-            ),
-            agent_configuration={"agent": "meeting"},
-            starting_state="fresh",
-            baseline=BASELINE,
-            variation=None,
-            controls=NoControls(),
-            write_capable=True,
-            authorized_resources=["shared"],
-        )
-        for task_id in ("close", "archive")
-    ]
-
-    scorecard = run_sweep(
-        experiments=experiments,
-        agent_target=MeetingAgentTarget(wait_seconds=0.1),
-        metrics=["outcome_consistency"],
-        max_concurrent_attempts=2,
-    )
-
-    assert [attempt["execution_status"] for attempt in scorecard["attempts"]] == ["failed", "failed"]
-
-
 def synthetic_experiment(task_id, *, writes=(), reads=(), controls=None):
     return Experiment(
         experiment_id=task_id,
@@ -519,31 +418,6 @@ def test_an_unrestored_resource_stops_only_the_experiments_that_read_or_change_i
                 "clean_up failed after Attempt 'writer/baseline/attempt-1': RuntimeError: could not restore the resource"
             )
         assert scorecard["status"] == "partial"
-
-
-def test_an_experiment_that_reads_a_resource_does_not_overlap_one_that_changes_it():
-    scorecard = run_sweep(
-        experiments=[
-            synthetic_experiment("writer", writes=["shared"]),
-            synthetic_experiment("reading-writer", writes=["own"], reads=["shared"]),
-        ],
-        agent_target=MeetingAgentTarget(wait_seconds=0.1),
-        metrics=["outcome_consistency"],
-        max_concurrent_attempts=2,
-    )
-
-    assert [attempt["execution_status"] for attempt in scorecard["attempts"]] == ["failed", "failed"]
-
-
-def test_experiments_that_only_read_the_same_resource_can_overlap():
-    scorecard = run_sweep(
-        experiments=[synthetic_experiment(task_id, reads=["shared"]) for task_id in ("close", "archive")],
-        agent_target=MeetingAgentTarget(wait_seconds=1),
-        metrics=["outcome_consistency"],
-        max_concurrent_attempts=2,
-    )
-
-    assert [attempt["execution_status"] for attempt in scorecard["attempts"]] == ["completed", "completed"]
 
 
 def test_every_task_is_listed_under_its_declared_experiment():
