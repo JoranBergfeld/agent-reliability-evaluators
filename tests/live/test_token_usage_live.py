@@ -7,8 +7,8 @@ down. Synthetic data only.
 
 One sweep is run for each agent type through each entry point, and every check reads the token
 usage of its scorecard. Each sweep makes Attempts that end in every way the fixture can make them
-end: completed, with a failing tool, retried after a failing tool, retried after a short time
-limit, and with the sweep cancelled while a tool fails.
+end: completed, with a failing tool, a terminal failure despite retries being allowed, retried
+after a short time limit, and with the sweep cancelled while a tool fails.
 
 A count in the report is compared with what the platform says when it is asked again, by this
 check and not by the code under test: the response read back by its identifier, or the output
@@ -60,7 +60,6 @@ COMPLETED_1 = "completed/all-tools-work/attempt-1"
 COMPLETED_2 = "completed/all-tools-work/attempt-2"
 FAILING_TOOL = "failing-tool/update-fails/attempt-1"
 FAILED_ONCE = "retried/update-fails-before-the-retry/attempt-1"
-RETRY_AFTER_THE_FAULT = f"{FAILED_ONCE}/retry-1"
 TIME_LIMIT = "time-limit/all-tools-work/attempt-1"
 RETRY_AFTER_THE_TIME_LIMIT = f"{TIME_LIMIT}/retry-1"
 CANCELLED = "cancelled/update-fails-cancelled/attempt-1"
@@ -84,15 +83,14 @@ REPORTED = "reported"
 # What each Attempt became and what the report says of its invocation: the execution status, and
 # `REPORTED` or the reason its count is missing. An Attempt that is not listed was not made.
 #
-# A failing tool fails the invocation of a prompt agent, and a hosted agent answers after it. So only a
-# prompt agent has an Attempt that failed, a retry after a fault, and an Attempt that ended as cancelled.
+# A failing tool terminates a prompt-agent run without a retry, while a hosted agent answers after it.
+# Only a prompt agent has an Attempt that failed and an Attempt that ended as cancelled.
 EXPECTED = {
     (PROMPT, CUSTOMER_CODE): {
         COMPLETED_1: ("completed", REPORTED),
         COMPLETED_2: ("completed", REPORTED),
         FAILING_TOOL: ("failed", NO_RESPONSE),
-        FAILED_ONCE: ("retried", NO_RESPONSE),
-        RETRY_AFTER_THE_FAULT: ("completed", REPORTED),
+        FAILED_ONCE: ("failed", NO_RESPONSE),
         TIME_LIMIT: ("retried", NOTHING_RECORDED),
         RETRY_AFTER_THE_TIME_LIMIT: ("timed_out", NOTHING_RECORDED),
         CANCELLED: ("cancelled", NO_RESPONSE),
@@ -110,8 +108,7 @@ EXPECTED = {
         COMPLETED_1: ("completed", REPORTED),
         COMPLETED_2: ("completed", REPORTED),
         FAILING_TOOL: ("failed", NO_USAGE_ON_THE_ITEM),
-        FAILED_ONCE: ("retried", NO_USAGE_ON_THE_ITEM),
-        RETRY_AFTER_THE_FAULT: ("completed", REPORTED),
+        FAILED_ONCE: ("failed", NO_USAGE_ON_THE_ITEM),
         TIME_LIMIT: ("retried", RESULT_NOT_READ),
         RETRY_AFTER_THE_TIME_LIMIT: ("timed_out", RESULT_NOT_READ),
         CANCELLED: ("cancelled", NO_USAGE_ON_THE_ITEM),
@@ -317,8 +314,6 @@ def test_every_attempt_is_in_the_usage_with_its_status_and_a_count_or_the_reason
         # No selected metric uses confidence, so no confidence request was sent: there is no such use.
         assert entry["confidence_follow_up"] is None
     assert usage[RETRY_AFTER_THE_TIME_LIMIT]["retry_of"] == TIME_LIMIT
-    if RETRY_AFTER_THE_FAULT in expected:
-        assert usage[RETRY_AFTER_THE_FAULT]["retry_of"] == FAILED_ONCE
 
 
 def test_a_reported_count_is_the_one_the_platform_gives_when_it_is_asked_again(swept):
