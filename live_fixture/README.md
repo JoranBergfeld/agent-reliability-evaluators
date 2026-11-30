@@ -3,9 +3,7 @@
 A disposable fixture for the opt-in live Foundry checks: one synthetic to-do service, a Foundry
 prompt agent that uses it as a tool, and a Foundry hosted agent that calls the same service.
 
-It is test infrastructure for maintainers, not part of the offering. It is modelled on the to-do
-prototype (`prototypes/todo-plumbing` at commit `b6c6490` on the prototype branch), which stays
-reference only. Synthetic data only.
+It is test infrastructure for maintainers, not part of the offering. Synthetic data only.
 
 > **Provisioning creates billable Azure resources.** Tear the fixture down as soon as the check is
 > done. Charges were not measured; the hosted agent, the model deployment, the container app, its
