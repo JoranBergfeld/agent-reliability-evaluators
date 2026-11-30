@@ -154,8 +154,10 @@ CI runs the tests on Python 3.10 through 3.13, Ruff, and mypy on the modules lis
 
 ### Tests
 
-Tests are written at three seams, and expected values are always calculated by hand, never by the code under test:
+Tests are written at three seams, and expected values come from hand calculations or an independent reference, never from the code under test:
 
 - **Evaluator** (`tests/evaluators/`): each Evaluator called with grouped Attempt evidence. Every test runs twice, against the canonical definition and against the Foundry evaluator derived from it, run locally by `tests/managed_artifact.py`.
 - **Evaluator sweep** (`tests/sweep/`): `run_sweep` with fake agent targets, controls and Foundry projects (`tests/fakes.py`, `tests/fake_foundry*.py`), asserting on the machine-readable scorecard.
 - **Live Foundry** (`tests/live/`, marked `live`): creates billable Azure resources and tears them down. The full-matrix check behind the [coverage matrix](docs/coverage_matrix/readme.md) is declared in `tests/full_matrix/`. The fixture itself is tested without Azure in `tests/fixture/`.
+
+Calibration and the Brier-based score also have CPU-only [randomized tests](tests/evaluators/test_randomized_predictability.py). Fixed seeds generate confidence ratings near bin boundaries, high-precision decimals, mixed outcomes, uneven Task groups, and missing evidence. Scores are compared with the independent full-matrix reference; further checks cover score invariance under reordering, renaming, and replication of the whole dataset. These tests run on both scoring paths locally, without LLM calls or additional dependencies. Pytest case IDs include the seed for reproduction.

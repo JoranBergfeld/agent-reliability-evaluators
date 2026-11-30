@@ -47,7 +47,7 @@ def _recording(node, metric_id):
         # Evidence that is given as an iterator is read once.
         evidence = (tuple(tasks), *declared)
         in_process, in_artifact = _outcome(canonical, evidence), _outcome(derived, evidence)
-        # Beside the expectations of the test itself, which are calculated by hand: the two
+        # Beside the test's hand-calculated or independent-reference expectations: the two
         # scoring paths give the same result, to the last digit, or reject with the same error.
         assert _comparable(in_artifact) == _comparable(in_process)
         if isinstance(in_artifact, Exception):
